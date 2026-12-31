@@ -282,7 +282,7 @@ public final class CharacterMover {
 
     /**
      * Bevel-aware support test: the direct contact is steep, but a walkable surface may
-     * exist a few cm ahead in the move direction (stair risers in the cooked meshes are
+     * exist a few cm ahead in the move direction (stair risers in collision meshes are
      * ~75 deg bevels ~10cm wide with flat treads beyond). Returns true when a probe 0.25m
      * ahead finds walkable ground within 0.2m height of the direct contact.
      */

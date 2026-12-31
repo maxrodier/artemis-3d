@@ -82,7 +82,6 @@ public class EntityRenderData extends RenderData {
     private final RenderWeather weather;
     private final RenderWorld world;
     private final float[] zoneData;
-    private final String cookedDir;
     private final FlyCamera camera;
     private final long startNanos = System.nanoTime();
 
@@ -139,7 +138,7 @@ public class EntityRenderData extends RenderData {
     public float followDistance = 4.5f;
     public float followHeight = 2.0f;
 
-    public EntityRenderData(RenderWorld world, RenderWeather weather, float[] zoneData, String cookedDir,
+    public EntityRenderData(RenderWorld world, RenderWeather weather, float[] zoneData,
             VulkanContext context, EntityRenderer entityRenderer, Keyboard keyboard, Mouse mouse, long windowId) {
         if (zoneData.length != ZoneUniformLayout.ZONE_DATA_FLOATS) {
             throw new IllegalArgumentException("zone data must contain " + ZoneUniformLayout.ZONE_DATA_FLOATS + " floats, got " + zoneData.length);
@@ -147,7 +146,6 @@ public class EntityRenderData extends RenderData {
         this.world = world;
         this.weather = weather;
         this.zoneData = zoneData.clone();
-        this.cookedDir = cookedDir;
         this.context = context;
         this.entityRenderer = entityRenderer;
         this.keyboard = keyboard;
@@ -168,13 +166,9 @@ public class EntityRenderData extends RenderData {
             EntityRenderer er = entityRenderer;
             shadowMap = new ShadowMap(context.getDevice(), context.getMemoryAllocator(), er.getShaderProgram().getDescriptorSetLayouts()[0]);
             er.setPreMainPass(this::recordPreMain);
-            skyBox = new SkyBox(context.getDevice(), world, cookedDir);
+            skyBox = new SkyBox(context.getDevice(), world);
             if (skyBox.available) environment.setSky(skyBox.lightAzimuth, skyBox.horizon, skyBox.exposure);
-            try {
-                localLights = new LocalLights(context.getMemoryAllocator(), ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT, cookedDir);
-            } catch (java.io.IOException e) {
-                throw new RuntimeException(e);
-            }
+            localLights = new LocalLights(context.getMemoryAllocator(), ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT, world.getLocalLightData());
             createLightDescriptorSets(context);
         }
     }

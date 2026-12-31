@@ -27,6 +27,9 @@ public interface RenderWorld extends AutoCloseable {
     float getCenterZ();
     float getWorldSize();
 
+    /** Authored local point lights as 8 floats per light: position xyz, radius, rgb, intensity. */
+    default float[] getLocalLightData() { return new float[0]; }
+
     /** Upload an arbitrary single-mip 2D texture used by renderer-side effects such as sky panoramas. */
     RenderTexture uploadRawTexture(String name, int width, int height, int vkFormat, ByteBuffer data);
 

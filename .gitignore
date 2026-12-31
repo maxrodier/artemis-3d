@@ -10,9 +10,6 @@ hs_err_pid*.log
 # Generated shader binaries
 *.spv
 
-# Generated native tools
-tools-cook/native/bc7tool/bc7tool
-
 # Game assets are not published yet
 game/src/main/resources/icons/
 game/src/main/resources/models/

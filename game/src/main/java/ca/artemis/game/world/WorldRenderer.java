@@ -52,8 +52,6 @@ public class WorldRenderer {
     private final VulkanMemoryAllocator allocator;
     private final List<MeshSet> meshSets;
     private final WorldMaterials mats;
-    /** Skinned characters draw inside the opaque pass; wired by GpuWorld after construction. */
-    public SkinnedCharacters characters;
 
     // per-frame instance streams (MAX_FRAMES_IN_FLIGHT buffers, host mapped)
     private VulkanBuffer[] instanceBuffers;
@@ -465,12 +463,6 @@ public class WorldRenderer {
                     if (ms.treeLevels != null) stats.treeInstances[statLod] += span.count; else stats.lodInstances[lod] += span.count;
                 }
               }
-            }
-            // skinned characters are recorded once per frame by the first chunk only —
-            // in parallel mode every worker would otherwise re-draw them all and race
-            // the lazy palette-descriptor allocation inside recordSkinned
-            if (meshBegin == 0 && blendPass == 0 && characters != null && !characters.entities.isEmpty()) {
-                characters.recordSkinned(stack, cb, shaderProgram, frameSets, frameIndex, time, stats);
             }
         }
         return stats;

@@ -24,13 +24,15 @@ public final class G3Node {
         private final int payloadOffset;
         private final int payloadSize;
         private final String stringValue;
+        private final byte[] payload;
 
-        private Property(String name, String type, int payloadOffset, int payloadSize, String stringValue) {
+        private Property(String name, String type, int payloadOffset, int payloadSize, String stringValue, byte[] payload) {
             this.name = name;
             this.type = type;
             this.payloadOffset = payloadOffset;
             this.payloadSize = payloadSize;
             this.stringValue = stringValue;
+            this.payload = payload;
         }
 
         public String name() { return name; }
@@ -39,6 +41,39 @@ public final class G3Node {
         public int payloadSize() { return payloadSize; }
         /** Decoded value for string-like properties; null for other payloads. */
         public String stringValue() { return stringValue; }
+        /** Raw little-endian payload for small scalar/value properties. */
+        public byte[] payload() { return payload == null ? null : payload.clone(); }
+
+        public float floatValue() {
+            requirePayload(4);
+            return ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getFloat();
+        }
+
+        public boolean booleanValue() {
+            requirePayload(1);
+            return payload[0] != 0;
+        }
+
+        /** Gothic bCVector payload: three little-endian float32 values. */
+        public float[] vectorValue() {
+            requirePayload(12);
+            ByteBuffer buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
+            return new float[] {buffer.getFloat(), buffer.getFloat(), buffer.getFloat()};
+        }
+
+        /** Gothic bCFloatColor payload: a serialized vtable integer followed by RGB float32 values. */
+        public float[] colorValue() {
+            requirePayload(16);
+            ByteBuffer buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
+            buffer.getInt(); // serialized vtable/token, not color data
+            return new float[] {buffer.getFloat(), buffer.getFloat(), buffer.getFloat()};
+        }
+
+        private void requirePayload(int expectedSize) {
+            if (payload == null || payload.length != expectedSize) {
+                throw new IllegalStateException("property " + name + " has no " + expectedSize + "-byte payload");
+            }
+        }
     }
 
     public static final class PropertySet {
@@ -68,6 +103,24 @@ public final class G3Node {
         public String stringProperty(String name) {
             Property property = property(name);
             return property == null ? null : property.stringValue();
+        }
+
+        public float floatProperty(String name, float fallback) {
+            Property property = property(name);
+            if (property == null || property.payload() == null) return fallback;
+            return property.floatValue();
+        }
+
+        public float[] vectorProperty(String name, float[] fallback) {
+            Property property = property(name);
+            if (property == null || property.payload() == null) return fallback;
+            return property.vectorValue();
+        }
+
+        public float[] colorProperty(String name, float[] fallback) {
+            Property property = property(name);
+            if (property == null || property.payload() == null) return fallback;
+            return property.colorValue();
         }
     }
 
@@ -324,8 +377,9 @@ public final class G3Node {
                 int index = reader.u16At(payloadOffset);
                 stringValue = reader.stringAt(index);
             }
+            byte[] payload = payloadSize <= 4096 ? reader.bytes(payloadOffset, payloadSize) : null;
             reader.skip(payloadSize);
-            properties.add(new Property(propertyName, propertyType, payloadOffset, payloadSize, stringValue));
+            properties.add(new Property(propertyName, propertyType, payloadOffset, payloadSize, stringValue, payload));
         }
 
         if (objectEnd < reader.position() || objectEnd >= reader.size()) throw new IOException("invalid property object end for " + className);

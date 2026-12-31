@@ -1,32 +1,37 @@
 # Artemis 3D
 
-Artemis 3D is a Java 25 / LWJGL Vulkan renderer and Gothic 3 reimplementation testbed. It currently loads a cooked Gothic 3 world, renders it with a deferred HDR pipeline, animates skinned characters, resolves authored lights and weather, and exposes a local HTTP debug-control interface.
+Artemis 3D is a Java 25 / LWJGL Vulkan renderer and Gothic 3 reimplementation testbed. It reads original Gothic 3 archives directly from a locally owned game installation and renders them with a deferred HDR pipeline, cascaded shadows, generated SpeedTree geometry, original compressed textures, authored point lights, weather, and a procedural atmosphere sky. It also exposes a local HTTP debug-control interface.
 
 ## Legal asset provenance
 
 **This repository must remain asset-free.** Gothic 3 game data, extracted game files, cooked binary derivatives, textures, meshes, animations, lightmaps, and other proprietary content must not be committed or copied into this repository.
 
-The renderer is intended for use with assets extracted locally from a legally owned Gothic 3 installation. Anyone using this code must own the game and perform that extraction/cooking locally. The repository may contain loaders, cookers, format documentation, shaders, and original replacement code, but not the proprietary game data itself.
+The runtime reads the original archives locally from a legally owned Gothic 3 installation. Anyone using this code must own the game and install it locally. The repository contains loaders, reverse-engineered format code, shaders, and original replacement code, but not the proprietary game data itself.
 
-The runtime currently expects an external derived-data workspace. By default it uses the historical development path:
+No baked mesh/texture workspace is required. In particular, the runtime does **not** use the old `Gothic3_Remake` cooked OBJ/PNG/BC7 pipeline.
+
+## Original game installation
+
+By default the loader looks for a Steam installation in:
 
 ```text
-~/Data/Gothic3_Remake
+~/.steam/steam/steamapps/common/Gothic 3
+~/.local/share/Steam/steamapps/common/Gothic 3
 ```
 
-Override it with either:
+Override the location with either:
 
 ```bash
--Dartemis.gothic3.root=/path/to/Gothic3_Remake
+-Dartemis.gothic3.install=/path/to/Gothic3
 ```
 
 or:
 
 ```bash
-ARTEMIS_GOTHIC3_ROOT=/path/to/Gothic3_Remake
+ARTEMIS_GOTHIC3_INSTALL=/path/to/Gothic3
 ```
 
-That directory is expected to contain the existing cooked/extracted workspace layout, especially `assets/cooked`. Bootstrapping that layout directly from a stock Gothic 3 installation is not yet a polished one-command process; treat the current tree as an engine-development repository rather than an end-user installer.
+The path may be either the game installation directory containing `Data/` or the `Data` directory itself. The loader opens the original `.pak`/patch archives in read-only mode.
 
 ## Repository layout
 
@@ -36,8 +41,7 @@ artemis-debug-core   transport-independent debug command/resource model
 artemis-debug-http   optional loopback HTTP debug transport
 engine-core          windowing, input, math, animation primitives
 engine-render        Vulkan renderer and render orchestration
-game                 Gothic world loading, gameplay, assets, scenes
-tools-cook           offline cooked-data generation tools
+game                 original Gothic archive loaders, world construction, scenes
 ```
 
 `artemis-vulkan-api`, `artemis-debug-core`, and `artemis-debug-http` are intentionally temporary in-repository copies. They are being hardened against this demanding 3D renderer before extraction into standalone reusable repositories. Do not treat their exact package/API shape as stable yet.
@@ -63,7 +67,7 @@ Run tests:
 mvn test
 ```
 
-Some older engine/game tests are plain Java main-class tests rather than JUnit tests:
+Some engine/game tests are plain Java main-class tests rather than JUnit tests:
 
 ```bash
 java -cp engine-core/target/classes:engine-core/target/test-classes \
@@ -73,16 +77,16 @@ java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-depen
   ca.artemis.game.physics.PhysicsTests
 
 java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
-  ca.artemis.game.world.CollisionTests
+  ca.artemis.game.assets.G3PakTests
 ```
 
-`CollisionTests` reads the external cooked asset workspace.
+`G3PakTests` reads the local original Gothic 3 installation and skips archive-dependent checks when it is unavailable.
 
 ## Running
 
 ```bash
 java \
-  -Dartemis.gothic3.root=/path/to/Gothic3_Remake \
+  -Dartemis.gothic3.install=/path/to/Gothic3 \
   -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar
 ```
 
@@ -100,30 +104,18 @@ java \
 
 `--frames N` is translated into the existing `autoexit` harness. `-Dartemis.testResize=N` forces swapchain regeneration on frame `N`.
 
-## Cooking external data
-
-Cooked data is written to the external asset workspace, never to this repository:
-
-```bash
-java \
-  -jar tools-cook/target/tools-cook-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
-  /path/to/Gothic3_Remake /path/to/Gothic3_Remake/assets/cooked
-```
-
-Texture cooking expects the ignored native executable:
+The original-world loader currently loads a configurable region rather than streaming the entire world:
 
 ```text
-tools-cook/native/bc7tool/bc7tool
+-Dartemis.originalCenterX=91000
+-Dartemis.originalCenterY=5300
+-Dartemis.originalCenterZ=-11500
+-Dartemis.originalRadiusSectors=1
+-Dartemis.originalVegetation=true
+-Dartemis.originalSpeedTrees=true
 ```
 
-The source is vendored under `tools-cook/native/bc7tool` and can normally be built with:
-
-```bash
-cd tools-cook/native/bc7tool
-g++ -O3 -o bc7tool bc7tool.cpp bc7enc.cpp lodepng.cpp
-```
-
-The executable itself is ignored and must not be committed. If it is absent, cooking skips BC7 texture generation and the runtime falls back for those textures, producing `not BC7_UNORM` warnings for stale placeholder DDS files.
+Coordinates are original Gothic 3 centimetre units.
 
 ## HTTP debug control plane
 
@@ -196,11 +188,18 @@ curl -X POST \
 
 ## Renderer notes
 
+- `G3Vfs`/`G3Pak` read the original `.pak` archives and apply patch-archive override ordering.
+- `.node` files supply entity placements, vegetation, tree placements, and static point-light properties.
+- `.xlmsh` descriptors select `.xcmsh` geometry; `.xshmat` materials reference `.ximg` textures.
+- Original compressed `.ximg` mip payloads are uploaded directly as matching Vulkan BC formats without PNG or BC7 transcoding.
+- `.spt` SpeedTree definitions are read from `Speedtrees.pak` and generated at runtime.
+- Static point lights are decoded directly from original entity properties; no `lights.clit` or other cooked auxiliary file is used.
 - Runtime shader compilation uses shaderc through `artemis-vulkan-api`; quoted GLSL `#include` directives are resolved recursively from classpath shader resources.
 - The entity pass is a multi-subpass deferred pipeline with geometry, lighting, forward, cascaded shadows, atmosphere LUTs, and local lights.
 - Parallel secondary geometry recording uses one pinned single-thread executor per worker because command pools are thread-confined.
 - The post chain produces an `R16G16B16A16_SFLOAT` composited image. Debug framebuffer captures copy that image into per-frame readback buffers and complete only after the corresponding post-chain fence is observed.
 - Window/swapchain regeneration is supported; validation smoke tests should produce no `[vulkan ...]` validation lines.
+- The old cooked-animation/hero/collision gameplay path has been removed. Restoring gameplay requires direct original-animation and original-collision loaders; those are separate future work.
 
 ## License
 

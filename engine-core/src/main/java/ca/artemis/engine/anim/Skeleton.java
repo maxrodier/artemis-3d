@@ -55,7 +55,7 @@ public class Skeleton {
 
     /**
      * Direct construction from flat arrays (already collapsed, inverse binds computed) —
-     * the cooked-format path. Arrays are used defensively-copied. Caller must guarantee
+     * asset-loader paths. Arrays are used defensively-copied. Caller must guarantee
      * topological order (parents precede children).
      */
     public static Skeleton fromFlatArrays(String[] boneNames, int[] parentIndex, float[] restPos, float[] restRot,

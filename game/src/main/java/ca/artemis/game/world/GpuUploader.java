@@ -1,8 +1,6 @@
 package ca.artemis.game.world;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -26,8 +24,7 @@ import ca.artemis.vulkan.api.memory.VulkanBuffer;
 /**
  * Batched GPU upload queue: small CPU-side blobs accumulate here and copy to their
  * device-local buffers in a single command buffer submit per chunk. Also owns the
- * upload command pool used by one-shot texture copies, plus the little-endian
- * cooked-format IO helpers shared by the loaders.
+ * upload command pool used by one-shot texture copies.
  */
 public class GpuUploader implements AutoCloseable {
 
@@ -119,31 +116,6 @@ public class GpuUploader implements AutoCloseable {
 
     public void close() {
         uploadPool.close();
-    }
-
-    // ---------- shared cooked-format IO helpers (little-endian, native-order copies) ----------
-
-    public static java.nio.MappedByteBuffer mapReadOnly(Path path) throws IOException {
-        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(path)) {
-            java.nio.MappedByteBuffer mapped = channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, channel.size());
-            mapped.order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            return mapped;
-        }
-    }
-
-    public static String readUtf(ByteBuffer buf) {
-        int len = buf.getInt();
-        byte[] bytes = new byte[len];
-        buf.get(bytes);
-        return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
-    }
-
-    public static void bulkCopy(ByteBuffer src, ByteBuffer dst, int bytes) {
-        int originalLimit = src.limit();
-        src.limit(src.position() + bytes);
-        dst.put(src);
-        dst.flip();
-        src.limit(originalLimit);
     }
 
     public static ByteBuffer toByteBuffer(float[] a) {

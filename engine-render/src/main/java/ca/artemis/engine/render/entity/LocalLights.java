@@ -1,14 +1,6 @@
 package ca.artemis.engine.render.entity;
 
-import java.io.IOException;
-import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
-import java.nio.MappedByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
@@ -20,7 +12,7 @@ import ca.artemis.vulkan.api.memory.MemoryIntent;
 import ca.artemis.vulkan.api.memory.VulkanBuffer;
 
 /**
- * Authored Gothic 3 point lights (assets/cooked/lights.clit). Each frame the nearest lights to the camera
+ * Authored Gothic 3 point lights decoded by the scene loader. Each frame the nearest lights to the camera
  * are copied into a per-frame storage buffer read by light.frag:
  *   vec4 header (x = count), then 2 vec4 per light: (pos xyz, radius), (rgb, intensity).
  * Selection is by distance only (lights behind the camera still light visible pixels near them).
@@ -29,7 +21,7 @@ public class LocalLights implements AutoCloseable {
 
     public static final int MAX_LIGHTS = Integer.getInteger("artemis.maxLights", 192);
     public static final float MAX_DISTANCE = Float.parseFloat(System.getProperty("artemis.lightDistance", "160"));
-    // global intensity multiplier: the cooked intensities make torches 2-7x brighter than
+    // global intensity multiplier: the authored intensities make torches 2-7x brighter than
     // the sun at close range; scale them to read as warm pools rather than daylight
     private static final float INTENSITY_SCALE = Float.parseFloat(System.getProperty("artemis.lightScale", "0.3"));
     private static final int FLOATS_PER_LIGHT = 8;
@@ -46,24 +38,13 @@ public class LocalLights implements AutoCloseable {
     private final int[] selected = new int[MAX_LIGHTS];
     private final float[] selectedDist = new float[MAX_LIGHTS];
 
-    public LocalLights(VulkanMemoryAllocator allocator, int frames, String cookedDir) throws IOException {
-        this.allocator = allocator;
-        Path file = Path.of(cookedDir, "lights.clit");
-        if (Files.exists(file)) {
-            try (FileChannel ch = FileChannel.open(file)) {
-                MappedByteBuffer m = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size());
-                m.order(ByteOrder.LITTLE_ENDIAN);
-                if (m.getInt(0) != 0x3154494C) throw new IOException("bad lights magic");
-                count = m.getInt(4);
-                data = new float[count * FLOATS_PER_LIGHT];
-                m.position(8);
-                m.asFloatBuffer().get(data);
-            }
-        } else {
-            count = 0;
-            data = new float[0];
-            System.out.println("[lights] no lights.clit in " + cookedDir);
+    public LocalLights(VulkanMemoryAllocator allocator, int frames, float[] lightData) {
+        if (lightData.length % FLOATS_PER_LIGHT != 0) {
+            throw new IllegalArgumentException("local light data must contain 8 floats per light, got " + lightData.length);
         }
+        this.allocator = allocator;
+        count = lightData.length / FLOATS_PER_LIGHT;
+        data = lightData.clone();
         buffers = new VulkanBuffer[frames];
         views = new FloatBuffer[frames];
         allocations = new long[frames];

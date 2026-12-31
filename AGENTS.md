@@ -3,9 +3,9 @@
 ## Legal asset boundary
 
 - Never commit Gothic 3 assets or proprietary derived data: extracted files, cooked files, textures, meshes, animations, lightmaps, manifests generated from game data, or binary game resources.
-- Cooked/generated assets belong in the external `Gothic3_Remake` workspace, not in this repository.
-- `tools-cook/native/bc7tool/bc7tool` is an ignored local build artifact; do not commit it.
+- The runtime reads original `.pak` archives directly from the user's locally owned Gothic 3 installation. Do not copy those archives or extracted derivatives into this repository.
 - Small generated test data may be committed only when it is original test fixture data, not derived from Gothic assets.
+- The old cooked OBJ/PNG/BC7 asset pipeline and `tools-cook` module were deliberately removed. Do not reintroduce a baked asset dependency without explicit user direction.
 
 ## Verification commands
 
@@ -24,7 +24,7 @@ java -cp engine-core/target/classes:engine-core/target/test-classes \
 java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
   ca.artemis.game.physics.PhysicsTests
 java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
-  ca.artemis.game.world.CollisionTests
+  ca.artemis.game.assets.G3PakTests
 ```
 
 Validation-enabled smoke run:
@@ -43,11 +43,13 @@ java -Dartemis.vulkan.validation=true -Dartemis.width=800 -Dartemis.height=600 \
   -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar --frames 8
 ```
 
-For both smoke runs, inspect output for `[vulkan ` validation lines; the expected count is zero. Texture fallback warnings mentioning `not BC7_UNORM` are a separate cooked-texture issue, not Vulkan validation errors.
+For both smoke runs, inspect output for `[vulkan ` validation lines; the expected count is zero.
 
 ## Runtime data location
 
-`GpuWorld.ROOT` is configured by `-Dartemis.gothic3.root` or `ARTEMIS_GOTHIC3_ROOT`. The default is `~/Data/Gothic3_Remake`. Do not hard-code additional personal paths; route new external-data paths through the same configuration.
+The original game installation is configured by `-Dartemis.gothic3.install` or `ARTEMIS_GOTHIC3_INSTALL`. The path may be either the installation directory containing `Data/` or the `Data` directory itself. Defaults are the standard Linux Steam install locations under the current user's home directory.
+
+Do not hard-code personal paths. Route new original-data paths through the same configuration.
 
 ## Vulkan/threading rules specific to this tree
 
@@ -56,12 +58,13 @@ For both smoke runs, inspect output for `[vulkan ` validation lines; the expecte
 - Framebuffer captures must be recorded into the normal post-chain command buffer and completed only after the post-chain frame fence is observed. Do not use `vkQueueWaitIdle` for ordinary capture completion.
 - `vkDeviceWaitIdle` is currently used for resize/shutdown and is acceptable there; do not add it to normal per-frame synchronization.
 
-## Shader/cooking notes
+## Shader/original-asset notes
 
 - Shaders compile at runtime through shaderc. `ShaderUtils` supports recursive quoted `#include` resolution relative to classpath shader resources.
 - `compile_shaders.sh` is a legacy convenience script and is not the primary runtime shader path.
-- If cooked files report bad magic/version, regenerate them externally with `CookMain`.
-- BC7 texture generation currently needs a local C++ compiler or an existing ignored `bc7tool` binary.
+- Original `.ximg` compressed mip chains are uploaded directly as matching Vulkan BC formats. Do not transcode them through PNG/BC7.
+- Static point lights are decoded directly from `.node` property sets. Keep that path independent of cooked files.
+- The old cooked-animation/hero/collision gameplay path is removed. Pure synthetic physics tests remain and should still pass.
 
 ## Temporary module strategy
 

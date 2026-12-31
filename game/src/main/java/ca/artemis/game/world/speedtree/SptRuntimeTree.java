@@ -11,7 +11,7 @@ import java.util.List;
  */
 public final class SptRuntimeTree {
 
-    /** Matches the species-scale calibration used by the validated cooked tree pipeline. */
+    /** Matches the species-scale calibration used by the validated tree pipeline. */
     public static final float GENERATOR_TO_CENTIMETERS = 100f;
 
     public static final class Part {

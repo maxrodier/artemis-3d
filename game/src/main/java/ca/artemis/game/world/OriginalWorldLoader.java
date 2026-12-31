@@ -38,8 +38,23 @@ import ca.artemis.game.world.speedtree.SptRuntimeTree;
  */
 public class OriginalWorldLoader {
 
-    public static final Path DEFAULT_DATA_DIR = Path.of(
-        System.getProperty("artemis.originalData", "/var/home/maxime/.steam/steam/steamapps/common/Gothic 3/Data"));
+    public static final Path GAME_DIRECTORY = resolveGameDirectory();
+    public static final Path DEFAULT_DATA_DIR = resolveDataDirectory(GAME_DIRECTORY);
+
+    private static Path resolveGameDirectory() {
+        String configured = System.getProperty("artemis.gothic3.install",
+            System.getenv().getOrDefault("ARTEMIS_GOTHIC3_INSTALL", ""));
+        if (!configured.isBlank()) return Path.of(configured);
+        String home = System.getProperty("user.home");
+        Path steamApps = Path.of(home, ".steam", "steam", "steamapps", "common", "Gothic 3");
+        if (java.nio.file.Files.isDirectory(steamApps)) return steamApps;
+        return Path.of(home, ".local", "share", "Steam", "steamapps", "common", "Gothic 3");
+    }
+
+    private static Path resolveDataDirectory(Path gameDirectory) {
+        Path data = gameDirectory.resolve("Data");
+        return java.nio.file.Files.isDirectory(data) ? data : gameDirectory;
+    }
 
     private static final float CENTER_X_CM = Float.parseFloat(System.getProperty("artemis.originalCenterX", "91000"));
     private static final float CENTER_Y_CM = Float.parseFloat(System.getProperty("artemis.originalCenterY", "5300"));
@@ -55,6 +70,7 @@ public class OriginalWorldLoader {
     private final WorldMaterials mats;
     private final List<MeshSet> meshSets;
     private final VulkanDevice device;
+    private float[] localLightData = new float[0];
 
     public float centerX, centerY, centerZ;
     public float worldSize = 1000f;
@@ -71,11 +87,19 @@ public class OriginalWorldLoader {
         this.meshSets = meshSets;
     }
 
+    /** Flattened authored point lights: 8 floats per light (position xyz, radius m, rgb, intensity). */
+    public float[] localLightData() {
+        return localLightData.clone();
+    }
+
     public void load() {
         long t0 = System.nanoTime();
         System.out.println("[original] scanning Gothic archives in " + DEFAULT_DATA_DIR);
         try (G3Vfs vfs = G3Vfs.open(DEFAULT_DATA_DIR, List.of(
                 "Projects_compiled", "_compiledMesh", "_compiledMaterial", "_compiledImage", "Speedtrees"))) {
+            if (vfs.archives().isEmpty()) {
+                throw new IOException("no Gothic 3 archives found in " + DEFAULT_DATA_DIR);
+            }
             AssetLocator meshLocator = new AssetLocator(vfs, ".xcmsh");
             AssetLocator lodMeshLocator = new AssetLocator(vfs, ".xlmsh");
             AssetLocator materialLocator = new AssetLocator(vfs, ".xshmat");
@@ -83,6 +107,7 @@ public class OriginalWorldLoader {
             AssetLocator speedTreeLocator = new AssetLocator(vfs, ".spt");
 
             Scan scan = scanPlacements(vfs, lodMeshLocator);
+            localLightData = flattenLights(scan.lights);
             System.out.println("[original] scan: nodes=" + scan.parsedNodes + "/" + scan.candidateNodes
                 + " xcmsh placements=" + scan.totalXcmshPlacements
                 + " uniqueMeshes=" + scan.instancesByMesh.size()
@@ -90,7 +115,8 @@ public class OriginalWorldLoader {
                 + " skippedOther=" + scan.otherResourcePlacements
                 + " vegetationPlacements=" + scan.vegetationPlacements
                 + " uniqueVegMeshes=" + scan.instancesByVegMesh.size()
-                + " vegParseFailures=" + scan.vegetationParseFailures);
+                + " vegParseFailures=" + scan.vegetationParseFailures
+                + " lights=" + scan.lights.size());
             int landscapeMeshes = 0, landscapeInstances = 0;
             for (Map.Entry<String, List<float[]>> entry : scan.instancesByMesh.entrySet()) {
                 if (entry.getKey().contains("landscape")) {
@@ -156,6 +182,7 @@ public class OriginalWorldLoader {
         final Map<String, List<float[]>> instancesByTree = new LinkedHashMap<>();
         final Map<String, String> resourceByTreeKey = new HashMap<>();
         final List<String> treePlacementDump = new ArrayList<>();
+        final List<float[]> lights = new ArrayList<>();
         int candidateNodes, parsedNodes, totalXcmshPlacements, speedTreePlacements, otherResourcePlacements;
         int vegetationPlacements, vegetationParseFailures;
     }
@@ -197,6 +224,7 @@ public class OriginalWorldLoader {
             scan.parsedNodes++;
 
             for (G3Node.Entity entity : node.entities()) {
+                if (entity.enabled()) scanLight(scan, entity);
                 if (!entity.enabled() || !entity.renderingEnabled()) continue;
                 if (detailSector && LOAD_VEGETATION) scanVegetation(scan, node, entity);
                 String resource = entity.renderResource();
@@ -254,6 +282,34 @@ public class OriginalWorldLoader {
             }
         }
         return scan;
+    }
+
+    private static void scanLight(Scan scan, G3Node.Entity entity) {
+        G3Node.PropertySet light = entity.propertySet("eCStaticPointLight_PS");
+        if (light == null) return;
+        float[] color = light.colorProperty("Color", new float[] {1f, 0.8f, 0.5f});
+        float rangeCentimeters = light.floatProperty("Range", 800f);
+        float[] offset = light.vectorProperty("Offset", new float[] {0f, 0f, 0f});
+        float radius = Math.max(1f, rangeCentimeters / 100f);
+        float intensity = Math.max(3f, Math.min(60f, radius * radius / 4f));
+        scan.lights.add(new float[] {
+            (entity.worldX() + offset[0]) / 100f,
+            (entity.worldZ() + offset[2]) / 100f,
+            (entity.worldY() + offset[1]) / 100f,
+            radius,
+            clamp01(color[0]), clamp01(color[1]), clamp01(color[2]),
+            intensity
+        });
+    }
+
+    private static float clamp01(float value) {
+        return Math.max(0f, Math.min(1f, value));
+    }
+
+    private static float[] flattenLights(List<float[]> lights) {
+        float[] flattened = new float[lights.size() * 8];
+        for (int i = 0; i < lights.size(); i++) System.arraycopy(lights.get(i), 0, flattened, i * 8, 8);
+        return flattened;
     }
 
     private void scanVegetation(Scan scan, G3Node node, G3Node.Entity entity) {

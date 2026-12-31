@@ -31,8 +31,7 @@ public class TreePreview {
         String species = System.getProperty("artemis.treePreview");
         String outDir = System.getProperty("artemis.captureOutput", "/tmp/artemis-capture");
         long seed = Long.parseLong(System.getProperty("artemis.treeSeed", "1200"));
-        Path dataDir = Path.of(System.getProperty("artemis.originalData",
-            "/var/home/maxime/.steam/steam/steamapps/common/Gothic 3/Data"));
+        Path dataDir = ca.artemis.game.world.OriginalWorldLoader.DEFAULT_DATA_DIR;
         try(G3Vfs vfs = G3Vfs.open(dataDir, List.of("Speedtrees"))) {
             String wanted = species.toLowerCase(Locale.ROOT).replace('\\', '/');
             String found = null;
