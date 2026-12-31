@@ -7,7 +7,7 @@ import ca.artemis.engine.render.swapchain.SwapchainRenderData;
 import ca.artemis.engine.render.post.PostRenderData;
 import ca.artemis.engine.ArtemisEngine;
 import ca.artemis.engine.scenes.Scene;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanContext;
 import ca.artemis.engine.render.scene.RenderWorld;
 import ca.artemis.game.world.GpuWorld;
 import ca.artemis.game.world.OriginalWorld;

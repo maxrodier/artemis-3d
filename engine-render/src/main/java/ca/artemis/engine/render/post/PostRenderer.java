@@ -14,23 +14,23 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkMemoryBarrier;
 import org.lwjgl.vulkan.VkSubmitInfo;
 
-import ca.artemis.engine.vulkan.api.commands.CommandPool;
-import ca.artemis.engine.vulkan.api.commands.PrimaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.context.VulkanPhysicalDevice;
-import ca.artemis.engine.vulkan.api.debug.GpuProfiler;
-import ca.artemis.engine.vulkan.api.debug.VkDebug;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.framebuffer.FramebufferObject;
-import ca.artemis.engine.vulkan.api.framebuffer.RenderPass;
-import ca.artemis.engine.vulkan.api.framebuffer.SurfaceSupportDetails;
-import ca.artemis.engine.vulkan.api.memory.VulkanFramebuffer;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.api.synchronization.VulkanFence;
-import ca.artemis.engine.vulkan.api.synchronization.VulkanSemaphore;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.commands.CommandPool;
+import ca.artemis.vulkan.api.commands.PrimaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.context.VulkanPhysicalDevice;
+import ca.artemis.engine.render.debug.GpuProfiler;
+import ca.artemis.engine.render.debug.VkDebug;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.framebuffer.FramebufferObject;
+import ca.artemis.vulkan.api.framebuffer.RenderPass;
+import ca.artemis.vulkan.api.framebuffer.SurfaceSupportDetails;
+import ca.artemis.vulkan.api.memory.VulkanFramebuffer;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.vulkan.api.synchronization.VulkanFence;
+import ca.artemis.vulkan.api.synchronization.VulkanSemaphore;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 import ca.artemis.engine.render.RenderData;
 import ca.artemis.engine.render.Renderer;
 import ca.artemis.engine.render.RenderingEngine;
@@ -76,6 +76,8 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         VulkanDevice device = context.getDevice();
         VulkanMemoryAllocator allocator = context.getMemoryAllocator();
         destroyBloomTargets(device, allocator);
+        for (PrimaryCommandBuffer buffer : commandBuffers) buffer.close();
+        for (CommandPool pool : commandPools) pool.close();
         super.close();
     }
 
@@ -90,7 +92,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     protected RenderPass createRenderPass() {
         VulkanDevice device = context.getDevice();
         return new RenderPass.Builder()
-            .addColorAttachment(new RenderPass.Attachement()
+            .addColorAttachment(new RenderPass.Attachment()
                 .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
                 .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
@@ -113,6 +115,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             .setWidth(surfaceSupportDetails.getSurfaceExtent().width())
             .setHeight(surfaceSupportDetails.getSurfaceExtent().height())
             .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
+            .setImageUsage(VK11.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT | VK11.VK_IMAGE_USAGE_STORAGE_BIT | VK11.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
             .build(device, memoryAllocator);
     }
 
@@ -149,14 +152,15 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             .setWidth(width)
             .setHeight(height)
             .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
+            .setImageUsage(VK11.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT | VK11.VK_IMAGE_USAGE_STORAGE_BIT | VK11.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
             .build(device, allocator);
     }
 
     private void destroyBloomTargets(VulkanDevice device, VulkanMemoryAllocator allocator) {
-        if (bloomA != null) bloomA.destroy(device, allocator);
-        if (bloomB != null) bloomB.destroy(device, allocator);
-        if (bloomC != null) bloomC.destroy(device, allocator);
-        if (bloomD != null) bloomD.destroy(device, allocator);
+        if (bloomA != null) bloomA.close();
+        if (bloomB != null) bloomB.close();
+        if (bloomC != null) bloomC.close();
+        if (bloomD != null) bloomD.close();
         bloomA = null;
         bloomB = null;
         bloomC = null;
@@ -214,7 +218,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
 
     private void recordCommandBuffer(MemoryStack stack, int frameIndex) {
         PrimaryCommandBuffer commandBuffer = commandBuffers.get(frameIndex);
-        VK11.vkResetCommandBuffer(commandBuffer.getCommandBuffer(), 0);
+        commandBuffer.reset();
         commandBuffer.beginRecording(stack, 0);
 
         GpuProfiler profiler = GpuProfiler.instance();
@@ -328,7 +332,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         pushConstants.put(0, p0).put(1, p1).put(2, p2).put(3, p3);
         VK11.vkCmdPushConstants(commandBuffer.getCommandBuffer(), pipeline.getPipelineLayout(),
             VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pushConstants);
-        commandBuffer.drawIndexedCmd(renderData.getQuad().getIndexBuffer().getLenght(), 1);
+        commandBuffer.drawIndexedCmd(Math.toIntExact(renderData.getQuad().getIndexBuffer().getLength()), 1);
     }
 
     private static void barrier(VkCommandBuffer commandBuffer, MemoryStack stack, int srcStage, int dstStage, int srcAccess, int dstAccess) {

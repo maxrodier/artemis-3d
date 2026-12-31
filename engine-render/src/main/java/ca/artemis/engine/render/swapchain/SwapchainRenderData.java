@@ -7,12 +7,13 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK11;
 
 import ca.artemis.engine.render.RenderData;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
-import ca.artemis.engine.vulkan.core.mesh.Quad;
-import ca.artemis.engine.vulkan.core.mesh.Vertex.VertexKind;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.descriptor.DescriptorType;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
+import ca.artemis.engine.render.vulkan.mesh.Quad;
+import ca.artemis.engine.render.vulkan.mesh.Vertex.VertexKind;
 import ca.artemis.engine.render.ArtemisRenderingEngine;
 
 public class SwapchainRenderData extends RenderData {
@@ -51,7 +52,7 @@ public class SwapchainRenderData extends RenderData {
             descriptorSets = new ArrayList<>();
             for (int i = 0; i < ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT; i++) {
                 DescriptorSet descriptorSet = new DescriptorSet(context.getDevice(), swapchainRenderer.getShaderProgram().getDescriptorPool(), swapchainRenderer.getShaderProgram().getDescriptorSetLayouts()[0]);
-                descriptorSet.updateDescriptorImageBuffer(context.getDevice(), swapchainRenderer.getRenderSource().getImageView(i), textureSamplers.get(i), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+                descriptorSet.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(swapchainRenderer.getRenderSource().getImageView(i), textureSamplers.get(i), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
                 descriptorSets.add(descriptorSet);
             }
         }
@@ -63,7 +64,7 @@ public class SwapchainRenderData extends RenderData {
 
     @Override
     public void update(MemoryStack stack) {
-        descriptorSets.get(getFrameIndex()).updateDescriptorImageBuffer(context.getDevice(), swapchainRenderer.getRenderSource().getImageView(getFrameIndex()), textureSamplers.get(getFrameIndex()), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+        descriptorSets.get(getFrameIndex()).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(swapchainRenderer.getRenderSource().getImageView(getFrameIndex()), textureSamplers.get(getFrameIndex()), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
     }
 
     public int getImageIndex() {
@@ -85,8 +86,8 @@ public class SwapchainRenderData extends RenderData {
     @Override
     public void close() throws Exception {
         for(VulkanSampler textureSampler : textureSamplers) {
-            textureSampler.destroy(context.getDevice());
+            textureSampler.close();
         }
-        quad.destroy(context.getMemoryAllocator());
+        quad.close();
     }
 }

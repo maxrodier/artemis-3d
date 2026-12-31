@@ -12,29 +12,31 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkRenderPassBeginInfo;
 import org.lwjgl.vulkan.VkSubmitInfo;
 
-import ca.artemis.engine.vulkan.api.commands.CommandPool;
-import ca.artemis.engine.vulkan.api.commands.PrimaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.debug.VkDebug;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorPool;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSetLayout;
-import ca.artemis.engine.vulkan.api.framebuffer.RenderPass;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanFramebuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanImage;
-import ca.artemis.engine.vulkan.api.memory.VulkanImageView;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
-import ca.artemis.engine.vulkan.api.pipeline.ColorBlendState;
-import ca.artemis.engine.vulkan.api.pipeline.DepthStencilState;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.api.pipeline.RasterizationState;
-import ca.artemis.engine.vulkan.api.pipeline.ShaderModule;
-import ca.artemis.engine.vulkan.api.pipeline.SharderUtils.ShaderStageKind;
-import ca.artemis.engine.vulkan.api.pipeline.VertexInputState;
-import ca.artemis.engine.vulkan.api.pipeline.ViewportState;
+import ca.artemis.vulkan.api.commands.CommandPool;
+import ca.artemis.vulkan.api.commands.PrimaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.engine.render.debug.VkDebug;
+import ca.artemis.vulkan.api.descriptor.DescriptorPool;
+import ca.artemis.vulkan.api.descriptor.DescriptorType;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.descriptor.DescriptorSetLayout;
+import ca.artemis.vulkan.api.framebuffer.RenderPass;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanFramebuffer;
+import ca.artemis.vulkan.api.memory.VulkanImage;
+import ca.artemis.vulkan.api.memory.VulkanImageView;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
+import ca.artemis.vulkan.api.pipeline.ColorBlendState;
+import ca.artemis.vulkan.api.pipeline.DepthStencilState;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.vulkan.api.pipeline.RasterizationState;
+import ca.artemis.vulkan.api.pipeline.ShaderModule;
+import ca.artemis.vulkan.api.pipeline.ShaderUtils.ShaderStageKind;
+import ca.artemis.vulkan.api.pipeline.VertexInputState;
+import ca.artemis.vulkan.api.pipeline.ViewportState;
 
 /**
  * Physically based sky (Hillaire 2020), Adanos-style: transmittance + multiple-scattering LUTs built once at
@@ -54,11 +56,12 @@ public class AtmosphereLuts {
     private static final int STATE_FORMAT = VK11.VK_FORMAT_R32G32B32A32_SFLOAT;
     /** AtmosphereUBO: 5 x vec4 */
     public static final int UBO_FLOATS = 20;
-    private static final int F = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    private static final int F = ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT;
 
     private final VulkanContext context;
     private final VulkanDevice device;
     private final VulkanMemoryAllocator allocator;
+    private final java.util.List<ShaderModule> shaderModules = new java.util.ArrayList<>();
     private final RenderPass lutPass, statePass;
     private final VulkanImage transmittance, multiScatter;
     private final VulkanImageView transmittanceView, multiScatterView;
@@ -101,10 +104,10 @@ public class AtmosphereLuts {
             stateFb[f] = framebuffer(statePass, stateView[f], STATE_W, 1);
             ubo[f] = new VulkanBuffer.Builder().setLength(1).setSize(UBO_FLOATS * 4)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU).build(allocator);
+                .setMemoryIntent(MemoryIntent.HOST_VISIBLE).build(allocator);
             stateBuffer[f] = new VulkanBuffer.Builder().setLength(1).setSize(STATE_BYTES)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY).build(allocator);
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL).build(allocator);
         }
         clampSampler = new VulkanSampler.Builder()
             .setAddressModeU(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE).setAddressModeV(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
@@ -114,21 +117,21 @@ public class AtmosphereLuts {
             .setMaxLod(0).build(device);
 
         layout = new DescriptorSetLayout.Builder()
-            .addDescriptorSetLayoutBinding(0, VK11.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-            .addDescriptorSetLayoutBinding(1, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-            .addDescriptorSetLayoutBinding(2, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-            .addDescriptorSetLayoutBinding(3, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addDescriptorSetLayoutBinding(0, DescriptorType.UNIFORM_BUFFER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addDescriptorSetLayoutBinding(1, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addDescriptorSetLayoutBinding(2, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+            .addDescriptorSetLayoutBinding(3, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
             .build(device);
         pool = new DescriptorPool.Builder()
-            .addPoolSize(VK11.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, F)
-            .addPoolSize(VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * F)
+            .addPoolSize(DescriptorType.UNIFORM_BUFFER, F)
+            .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER, 3 * F)
             .setMaxSets(F).build(device);
         for (int f = 0; f < F; f++) {
             DescriptorSet s = new DescriptorSet(device, pool, layout);
-            s.updateDescriptorBuffer(device, ubo[f], UBO_FLOATS * 4, 0, 0, VK11.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-            s.updateDescriptorImageBuffer(device, transmittanceView, clampSampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            s.updateDescriptorImageBuffer(device, multiScatterView, clampSampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 2, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            s.updateDescriptorImageBuffer(device, skyViewView[f], skyViewSampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 3, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+            s.updateDescriptorBuffer(ubo[f], UBO_FLOATS * 4, 0, 0, DescriptorType.UNIFORM_BUFFER);
+            s.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(transmittanceView, clampSampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            s.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(multiScatterView, clampSampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 2, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            s.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(skyViewView[f], skyViewSampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 3, DescriptorType.COMBINED_IMAGE_SAMPLER);
             sets[f] = s;
         }
         transmittancePipeline = pipeline("shaders/atmo_transmittance.frag", lutPass, TRANSMITTANCE_W, TRANSMITTANCE_H);
@@ -139,23 +142,23 @@ public class AtmosphereLuts {
 
     private RenderPass colorPass(int format, int finalLayout, int outStage, int outAccess, int inStage, int inAccess) {
         return new RenderPass.Builder()
-            .addColorAttachment(new RenderPass.Attachement()
+            .addColorAttachment(new RenderPass.Attachment()
                 .setFormat(format).setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE).setStoreOp(VK11.VK_ATTACHMENT_STORE_OP_STORE)
                 .setStencilLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE).setStencilStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                 .setInitialLayout(VK11.VK_IMAGE_LAYOUT_UNDEFINED).setFinalLayout(finalLayout))
-            .addSubpass(new int[]{0}, new int[]{}, 0)
+            .addSubpass(new RenderPass.Subpass(new int[]{0}, new int[]{}, RenderPass.Subpass.DepthMode.NONE))
             // previous readers (last frame's sampling / copy) finish before we overwrite
-            .addDependency(VK11.VK_SUBPASS_EXTERNAL, 0, outStage | VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, outAccess,
-                VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, false)
+            .addDependency(new RenderPass.Dependency(VK11.VK_SUBPASS_EXTERNAL, 0, outStage | VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, outAccess,
+                VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT))
             // our writes are visible to the next fragment-shader sampling / transfer
-            .addDependency(0, VK11.VK_SUBPASS_EXTERNAL, VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                inStage, inAccess, false)
+            .addDependency(new RenderPass.Dependency(0, VK11.VK_SUBPASS_EXTERNAL, VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                inStage, inAccess))
             .build(device);
     }
 
     private VulkanImage image(int w, int h, int format, int usage) {
-        return new VulkanImage.Builder().setExtentWidth(w).setExtentHeight(h).setFormat(format).setUsage(usage).build(allocator);
+        return new VulkanImage.Builder().setExtentWidth(w).setExtentHeight(h).setFormat(format).setUsage(usage).setMemoryIntent(MemoryIntent.DEVICE_LOCAL).build(allocator);
     }
 
     private VulkanImageView view(VulkanImage image, int format) {
@@ -163,13 +166,13 @@ public class AtmosphereLuts {
     }
 
     private VulkanFramebuffer framebuffer(RenderPass pass, VulkanImageView view, int w, int h) {
-        return new VulkanFramebuffer.Builder().addAttachement(view).setRenderPass(pass.getHandle()).setWidth(w).setHeight(h).setLayers(1).build(device);
+        return new VulkanFramebuffer.Builder().addAttachment(view).setRenderPass(pass.getHandle()).setWidth(w).setHeight(h).setLayers(1).build(device);
     }
 
     private GraphicsPipeline pipeline(String fragment, RenderPass pass, int w, int h) {
         return new GraphicsPipeline.Builder()
-            .addShaderModule(new ShaderModule(device, "shaders/light.vert", ShaderStageKind.VERTEX_SHADER))
-            .addShaderModule(new ShaderModule(device, fragment, ShaderStageKind.FRAGMENT_SHADER))
+            .addShaderModule(ownShaderModule(device, "shaders/light.vert", ShaderStageKind.VERTEX_SHADER))
+            .addShaderModule(ownShaderModule(device, fragment, ShaderStageKind.FRAGMENT_SHADER))
             .setVertexInputState(new VertexInputState())
             .setViewportState(new ViewportState()
                 .addViewport(new ViewportState.Viewport(0, 0, w, h, 0.0f, 1.0f))
@@ -177,7 +180,7 @@ public class AtmosphereLuts {
             .setRasterizationState(new RasterizationState()
                 .setCullMode(VK11.VK_CULL_MODE_NONE).setFrontFace(VK11.VK_FRONT_FACE_COUNTER_CLOCKWISE))
             .setDepthStencilState(new DepthStencilState().setDepthTestEnable(false).setDepthWriteEnable(false))
-            .setColorBlendState(new ColorBlendState().addColorBlendAttachement(new ColorBlendState.ColorBlendAttachement(false,
+            .setColorBlendState(new ColorBlendState().addColorBlendAttachment(new ColorBlendState.ColorBlendAttachment(false,
                 VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT)))
             .setDescriptorSetLayouts(new DescriptorSetLayout[]{layout})
             .setRenderPass(pass)
@@ -226,7 +229,7 @@ public class AtmosphereLuts {
                 .pCommandBuffers(stack.pointers(cb.getCommandBuffer().address()));
             VK11.vkQueueSubmit(device.getGraphicsQueue(), submit, VK11.VK_NULL_HANDLE);
             VK11.vkQueueWaitIdle(device.getGraphicsQueue());
-            cb.destroy(device, pool);
+            cb.close();
         }
     }
 
@@ -267,7 +270,7 @@ public class AtmosphereLuts {
     public float[] debugReadState(int frame) {
         CommandPool pool = context.getCommandPool();
         VulkanBuffer staging = new VulkanBuffer.Builder().setLength(1).setSize(STATE_BYTES)
-            .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT).setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_TO_CPU).build(allocator);
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT).setMemoryIntent(MemoryIntent.HOST_READBACK).build(allocator);
         float[] out = new float[STATE_W * 4];
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PrimaryCommandBuffer cb = new PrimaryCommandBuffer(device, pool);
@@ -280,33 +283,40 @@ public class AtmosphereLuts {
                 .pCommandBuffers(stack.pointers(cb.getCommandBuffer().address()));
             VK11.vkQueueSubmit(device.getGraphicsQueue(), submit, VK11.VK_NULL_HANDLE);
             VK11.vkQueueWaitIdle(device.getGraphicsQueue());
-            cb.destroy(device, pool);
+            cb.close();
             PointerBuffer pp = stack.callocPointer(1);
             Vma.vmaMapMemory(allocator.getHandle(), staging.getAllocationHandle(), pp);
             pp.getFloatBuffer(0, STATE_W * 4).get(out);
             Vma.vmaUnmapMemory(allocator.getHandle(), staging.getAllocationHandle());
         }
-        staging.destroy(allocator);
+        staging.close();
         return out;
     }
 
     public VulkanImageView getSkyViewView(int frame) { return skyViewView[frame]; }
     public VulkanSampler getSkyViewSampler() { return skyViewSampler; }
 
-    public void destroy() {
-        transmittancePipeline.destroy(device); multiScatterPipeline.destroy(device);
-        skyViewPipeline.destroy(device); statePipeline.destroy(device);
-        pool.destroy(device); layout.destroy(device);
-        clampSampler.destroy(device); skyViewSampler.destroy(device);
+    private ShaderModule ownShaderModule(VulkanDevice device, String path, ShaderStageKind stageKind) {
+        ShaderModule shaderModule = new ShaderModule(device, path, stageKind);
+        shaderModules.add(shaderModule);
+        return shaderModule;
+    }
+
+    public void close() {
+        transmittancePipeline.close(); multiScatterPipeline.close();
+        skyViewPipeline.close(); statePipeline.close();
+        pool.close(); layout.close();
+        clampSampler.close(); skyViewSampler.close();
         for (int f = 0; f < F; f++) {
-            ubo[f].destroy(allocator); stateBuffer[f].destroy(allocator);
-            skyViewFb[f].destroy(device); stateFb[f].destroy(device);
-            skyViewView[f].destroy(device); stateView[f].destroy(device);
-            skyView[f].destroy(allocator); state[f].destroy(allocator);
+            ubo[f].close(); stateBuffer[f].close();
+            skyViewFb[f].close(); stateFb[f].close();
+            skyViewView[f].close(); stateView[f].close();
+            skyView[f].close(); state[f].close();
         }
-        transmittanceFb.destroy(device); multiScatterFb.destroy(device);
-        transmittanceView.destroy(device); multiScatterView.destroy(device);
-        transmittance.destroy(allocator); multiScatter.destroy(allocator);
-        lutPass.destroy(device); statePass.destroy(device);
+        transmittanceFb.close(); multiScatterFb.close();
+        transmittanceView.close(); multiScatterView.close();
+        transmittance.close(); multiScatter.close();
+        lutPass.close(); statePass.close();
+        for (int i = shaderModules.size() - 1; i >= 0; i--) shaderModules.get(i).close();
     }
 }

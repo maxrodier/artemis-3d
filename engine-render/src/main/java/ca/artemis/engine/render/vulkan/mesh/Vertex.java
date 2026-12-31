@@ -1,4 +1,4 @@
-package ca.artemis.engine.vulkan.core.mesh;
+package ca.artemis.engine.render.vulkan.mesh;
 
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK11;

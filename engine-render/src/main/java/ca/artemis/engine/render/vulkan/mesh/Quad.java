@@ -1,12 +1,12 @@
-package ca.artemis.engine.vulkan.core.mesh;
+package ca.artemis.engine.render.vulkan.mesh;
 
 import java.util.HashMap;
 import java.util.Map;
 
 import ca.artemis.engine.maths.Vector2f;
 import ca.artemis.engine.maths.Vector3f;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.core.mesh.Vertex.VertexKind;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.engine.render.vulkan.mesh.Vertex.VertexKind;
 
 public class Quad extends Mesh {
 

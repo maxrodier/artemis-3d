@@ -4,16 +4,13 @@ import java.util.List;
 
 import org.lwjgl.system.MemoryStack;
 
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.framebuffer.FramebufferObject;
-import ca.artemis.engine.vulkan.api.framebuffer.RenderPass;
-import ca.artemis.engine.vulkan.api.synchronization.VulkanFence;
-import ca.artemis.engine.vulkan.api.synchronization.VulkanSemaphore;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.framebuffer.RenderPass;
+import ca.artemis.vulkan.api.synchronization.VulkanFence;
+import ca.artemis.vulkan.api.synchronization.VulkanSemaphore;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 
-public abstract class Renderer<T extends RenderData, F extends FramebufferObject, P extends ShaderProgram> implements AutoCloseable {
+public abstract class Renderer<T extends RenderData, F extends ca.artemis.vulkan.api.lifecycle.NativeResource, P extends ShaderProgram> implements AutoCloseable {
     
     protected final VulkanContext context;
     protected T renderData;
@@ -38,20 +35,17 @@ public abstract class Renderer<T extends RenderData, F extends FramebufferObject
 
     @Override
     public void close() throws Exception {
-        VulkanDevice device = context.getDevice();
-        VulkanMemoryAllocator memoryAllocator = context.getMemoryAllocator();
-
         for(VulkanFence inFlightFence : inFlightFences) {
-            inFlightFence.destroy(device);
+            inFlightFence.close();
         }
 
         for(VulkanSemaphore signalSemaphore : signalSemaphores) {
-            signalSemaphore.destroy(device);
+            signalSemaphore.close();
         }
 
         shaderProgram.close();
-        framebufferObject.destroy(device, memoryAllocator);
-        renderPass.destroy(device);
+        framebufferObject.close();
+        renderPass.close();
     }
 
     protected abstract RenderPass createRenderPass();
@@ -62,8 +56,8 @@ public abstract class Renderer<T extends RenderData, F extends FramebufferObject
     public abstract void render(MemoryStack stack, VulkanContext context);
 
     public void regenerate() {
-        framebufferObject.destroy(context.getDevice(), context.getMemoryAllocator());
-        renderPass.destroy(context.getDevice());
+        framebufferObject.close();
+        renderPass.close();
 
         this.renderPass = createRenderPass();
         this.framebufferObject = createFramebufferObject();

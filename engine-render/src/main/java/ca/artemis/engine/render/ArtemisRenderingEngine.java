@@ -12,8 +12,8 @@ import ca.artemis.engine.render.RenderingEngine;
 import ca.artemis.engine.render.entity.EntityRenderer;
 import ca.artemis.engine.render.swapchain.SwapchainRenderer;
 import ca.artemis.engine.render.post.PostRenderer;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.debug.GpuProfiler;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.engine.render.debug.GpuProfiler;
 
 public class ArtemisRenderingEngine extends RenderingEngine {
     
@@ -141,7 +141,7 @@ public class ArtemisRenderingEngine extends RenderingEngine {
         waitForValidWindowSize(window);
 
         // Update surface support details with new window size
-        context.updateSurfaceSupportDetails(window);
+        context.updateSurfaceSupportDetails(window.getId());
         
         // Regenerate all rendering components
         try {

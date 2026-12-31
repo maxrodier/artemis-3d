@@ -15,21 +15,21 @@ import org.lwjgl.vulkan.VkSubmitInfo;
 import ca.artemis.engine.render.Renderer;
 import ca.artemis.engine.render.RenderingEngine;
 import ca.artemis.engine.render.RenderConfig;
-import ca.artemis.engine.vulkan.api.commands.CommandPool;
-import ca.artemis.engine.vulkan.api.commands.PrimaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.commands.SecondaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.debug.GpuProfiler;
-import ca.artemis.engine.vulkan.api.debug.VkDebug;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.context.VulkanPhysicalDevice;
-import ca.artemis.engine.vulkan.api.framebuffer.FramebufferObject;
-import ca.artemis.engine.vulkan.api.framebuffer.RenderPass;
-import ca.artemis.engine.vulkan.api.framebuffer.SurfaceSupportDetails;
-import ca.artemis.engine.vulkan.api.memory.VulkanFramebuffer;
-import ca.artemis.engine.vulkan.api.synchronization.VulkanFence;
-import ca.artemis.engine.vulkan.api.synchronization.VulkanSemaphore;
+import ca.artemis.vulkan.api.commands.CommandPool;
+import ca.artemis.vulkan.api.commands.PrimaryCommandBuffer;
+import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.engine.render.debug.GpuProfiler;
+import ca.artemis.engine.render.debug.VkDebug;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.context.VulkanPhysicalDevice;
+import ca.artemis.vulkan.api.framebuffer.FramebufferObject;
+import ca.artemis.vulkan.api.framebuffer.RenderPass;
+import ca.artemis.vulkan.api.framebuffer.SurfaceSupportDetails;
+import ca.artemis.vulkan.api.memory.VulkanFramebuffer;
+import ca.artemis.vulkan.api.synchronization.VulkanFence;
+import ca.artemis.vulkan.api.synchronization.VulkanSemaphore;
 
 public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject, EntityShaderProgram> {
 
@@ -75,10 +75,16 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
     @Override
     public void close() throws Exception {
         VulkanDevice device = context.getDevice();
-        for (List<CommandPool> pools : secondaryCommandPoolsMaps.values()) {
-            for (CommandPool pool : pools) pool.destroy(device);
+        if (secondaryCommandBuffersMaps != null) {
+            for (List<SecondaryCommandBuffer> buffers : secondaryCommandBuffersMaps.values()) {
+                for (SecondaryCommandBuffer buffer : buffers) buffer.close();
+            }
         }
-        for (CommandPool pool : commandPools) pool.destroy(device);
+        for (List<CommandPool> pools : secondaryCommandPoolsMaps.values()) {
+            for (CommandPool pool : pools) pool.close();
+        }
+        for (PrimaryCommandBuffer buffer : commandBuffers) buffer.close();
+        for (CommandPool pool : commandPools) pool.close();
         super.close();
     }
 
@@ -88,7 +94,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
         if (RenderConfig.DEFERRED) return createDeferredRenderPass(device);
 
         return new RenderPass.Builder()
-            .addColorAttachment(new RenderPass.Attachement()
+            .addColorAttachment(new RenderPass.Attachment()
                 .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
                 .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
@@ -97,7 +103,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
                 .setStencilStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                 .setInitialLayout(VK11.VK_IMAGE_LAYOUT_UNDEFINED)
                 .setFinalLayout(VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
-            .setDepthAttachment(new RenderPass.Attachement()
+            .setDepthAttachment(new RenderPass.Attachment()
                 .setFormat(VK11.VK_FORMAT_D32_SFLOAT)
                 .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
@@ -113,8 +119,8 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
     public static final int GBUFFER_NORMAL_FORMAT = VK11.VK_FORMAT_R16G16B16A16_SFLOAT;
     public static final int GBUFFER_BAKED_FORMAT = VK11.VK_FORMAT_R8G8B8A8_UNORM;
 
-    private static RenderPass.Attachement gbufferAttachment(int format) {
-        return new RenderPass.Attachement()
+    private static RenderPass.Attachment gbufferAttachment(int format) {
+        return new RenderPass.Attachment()
             .setFormat(format)
             .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
             .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
@@ -137,7 +143,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
         int dsRW = VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         int colRW = VK11.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         return new RenderPass.Builder()
-            .addColorAttachment(new RenderPass.Attachement()
+            .addColorAttachment(new RenderPass.Attachment()
                 .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
                 .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
@@ -149,7 +155,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
             .addColorAttachment(gbufferAttachment(GBUFFER_ALBEDO_FORMAT))
             .addColorAttachment(gbufferAttachment(GBUFFER_NORMAL_FORMAT))
             .addColorAttachment(gbufferAttachment(GBUFFER_BAKED_FORMAT))
-            .setDepthAttachment(new RenderPass.Attachement()
+            .setDepthAttachment(new RenderPass.Attachment()
                 .setFormat(VK11.VK_FORMAT_D32_SFLOAT)
                 .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
@@ -158,18 +164,18 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
                 .setStencilStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                 .setInitialLayout(VK11.VK_IMAGE_LAYOUT_UNDEFINED)
                 .setFinalLayout(VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL))
-            .addSubpass(new int[]{1, 2, 3}, new int[]{}, 1)
-            .addSubpass(new int[]{0}, new int[]{1, 2, 3, 4}, 0)
-            .addSubpass(new int[]{0}, new int[]{}, 2)
-            .addDependency(VK11.VK_SUBPASS_EXTERNAL, 0, colorOut | VK11.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, colRW | dsRW,
-                colorOut | fragTests, colRW | dsRW, false)
-            .addDependency(0, 1, colorOut | VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            .addSubpass(new RenderPass.Subpass(new int[]{1, 2, 3}, new int[]{}, RenderPass.Subpass.DepthMode.READ_WRITE))
+            .addSubpass(new RenderPass.Subpass(new int[]{0}, new int[]{1, 2, 3, 4}, RenderPass.Subpass.DepthMode.NONE))
+            .addSubpass(new RenderPass.Subpass(new int[]{0}, new int[]{}, RenderPass.Subpass.DepthMode.READ_ONLY))
+            .addDependency(new RenderPass.Dependency(VK11.VK_SUBPASS_EXTERNAL, 0, colorOut | VK11.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, colRW | dsRW,
+                colorOut | fragTests, colRW | dsRW))
+            .addDependency(new RenderPass.Dependency(0, 1, colorOut | VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                 VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK11.VK_ACCESS_INPUT_ATTACHMENT_READ_BIT, true)
-            .addDependency(1, 2, colorOut, VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                colorOut | fragTests, colRW | VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, true)
-            .addDependency(0, 2, VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                fragTests, VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, true)
+                VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK11.VK_ACCESS_INPUT_ATTACHMENT_READ_BIT, VK11.VK_DEPENDENCY_BY_REGION_BIT))
+            .addDependency(new RenderPass.Dependency(1, 2, colorOut, VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                colorOut | fragTests, colRW | VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK11.VK_DEPENDENCY_BY_REGION_BIT))
+            .addDependency(new RenderPass.Dependency(0, 2, VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                fragTests, VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK11.VK_DEPENDENCY_BY_REGION_BIT))
             .build(device);
     }
 
@@ -184,6 +190,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
             .setWidth(surfaceSupportDetails.getSurfaceExtent().width())
             .setHeight(surfaceSupportDetails.getSurfaceExtent().height())
             .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
+            .setImageUsage(VK11.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT | VK11.VK_IMAGE_USAGE_STORAGE_BIT | VK11.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
             .setDepthFormat(VK11.VK_FORMAT_D32_SFLOAT);
         if (RenderConfig.DEFERRED) {
             fbo.addExtraColorAttachment(GBUFFER_ALBEDO_FORMAT)
@@ -291,6 +298,11 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
         return secondaryCommandBuffers;
     }
 
+    /** Returns the dedicated pools previously allocated for a secondary-command-buffer key. */
+    public List<CommandPool> getDedicatedSecondaryCommandPools(String key) {
+        return secondaryCommandPoolsMaps.get(key);
+    }
+
     public void recordCommandBuffer(MemoryStack stack, VulkanFramebuffer framebuffer, int width, int height, int frameIndex) {
         int clearCount = RenderConfig.DEFERRED ? 5 : 2;
         VkClearValue.Buffer pClearValues = VkClearValue.calloc(clearCount, stack);
@@ -303,7 +315,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
         
         PrimaryCommandBuffer commandBuffer = commandBuffers.get(frameIndex);
 
-        VK11.vkResetCommandBuffer(commandBuffer.getCommandBuffer(), 0);
+        commandBuffer.reset();
         commandBuffer.beginRecording(stack, 0);
         GpuProfiler profiler = GpuProfiler.instance();
         if(profiler != null) {

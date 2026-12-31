@@ -5,11 +5,11 @@ import java.nio.ByteBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 
-import ca.artemis.engine.vulkan.api.commands.SecondaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 
 /**
  * Static scene geometry and materials consumed by the entity renderer. Game modules implement

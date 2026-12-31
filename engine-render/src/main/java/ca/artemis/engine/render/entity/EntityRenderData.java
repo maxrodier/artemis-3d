@@ -3,7 +3,6 @@ package ca.artemis.engine.render.entity;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -15,12 +14,15 @@ import org.lwjgl.vulkan.VK11;
 
 import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.engine.render.RenderData;
-import ca.artemis.engine.vulkan.api.commands.SecondaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.debug.GpuProfiler;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.framebuffer.SurfaceSupportDetails;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.commands.CommandPool;
+import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.engine.render.debug.GpuProfiler;
+import ca.artemis.vulkan.api.descriptor.DescriptorType;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.framebuffer.SurfaceSupportDetails;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
 import ca.artemis.engine.core.Keyboard;
 import ca.artemis.engine.core.Mouse;
 import ca.artemis.engine.render.ArtemisRenderingEngine;
@@ -94,7 +96,7 @@ public class EntityRenderData extends RenderData {
     private static final int GEOMETRY_WORKERS = Math.max(1, Integer.getInteger("artemis.geometryWorkers", Math.min(4, Runtime.getRuntime().availableProcessors())));
     private final boolean parallelGeometry = RenderConfig.DEFERRED && GEOMETRY_WORKERS > 1;
     private final List<List<SecondaryCommandBuffer>> geometryChunkCommandBuffers = new ArrayList<>();
-    private ExecutorService geometryExecutor;
+    private final List<ExecutorService> geometryWorkerExecutors = new ArrayList<>();
 
     // sun shadow cascades (deferred mode)
     private long cpuClassify, cpuCascade, cpuRecord, cpuWait;
@@ -210,7 +212,7 @@ public class EntityRenderData extends RenderData {
                 .setLength(1)
                 .setSize(UBO_BYTES)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                 .build(context.getMemoryAllocator()));
         }
     }
@@ -221,32 +223,21 @@ public class EntityRenderData extends RenderData {
             DescriptorSet[] sets = new DescriptorSet[world.getMaterialCount()];
             for (int m = 0; m < sets.length; m++) {
                 DescriptorSet set = new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[0]);
-                set.updateDescriptorBuffer(context.getDevice(), uniformBuffers.get(f), UBO_BYTES, 0,
-                    0, VK11.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+                set.updateDescriptorBuffer(uniformBuffers.get(f), UBO_BYTES, 0, 0, DescriptorType.UNIFORM_BUFFER);
                 RenderTexture mat = world.getMaterial(m);
-                set.updateDescriptorImageBuffer(context.getDevice(), mat.getView(), world.getSampler(),
-                    VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    1, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-                set.updateDescriptorImageBuffer(context.getDevice(), mat.getView2(), world.getSampler(),
-                    VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    2, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-                set.updateDescriptorImageBuffer(context.getDevice(), mat.getView3(), world.getSampler(),
-                    VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    3, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-                set.updateDescriptorImageBuffer(context.getDevice(), mat.getView4(), world.getSampler(),
-                    VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    4, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-                set.updateDescriptorBuffer(context.getDevice(), atmosphere.getStateBuffer(f), AtmosphereLuts.STATE_BYTES, 0,
-                    5, VK11.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-                set.updateDescriptorImageBuffer(context.getDevice(), atmosphere.getSkyViewView(f), atmosphere.getSkyViewSampler(),
-                    VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 6, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1, DescriptorType.COMBINED_IMAGE_SAMPLER);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView2(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 2, DescriptorType.COMBINED_IMAGE_SAMPLER);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView3(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 3, DescriptorType.COMBINED_IMAGE_SAMPLER);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView4(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 4, DescriptorType.COMBINED_IMAGE_SAMPLER);
+                set.updateDescriptorBuffer(atmosphere.getStateBuffer(f), AtmosphereLuts.STATE_BYTES, 0, 5, DescriptorType.UNIFORM_BUFFER);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(atmosphere.getSkyViewView(f), atmosphere.getSkyViewSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 6, DescriptorType.COMBINED_IMAGE_SAMPLER);
                 sets[m] = set;
             }
             descriptorSets.add(sets);
         }
     }
 
-    private ca.artemis.engine.vulkan.api.framebuffer.FramebufferObject boundTargets;
+    private ca.artemis.vulkan.api.framebuffer.FramebufferObject boundTargets;
     private int updateCount;
 
     /**
@@ -261,11 +252,9 @@ public class EntityRenderData extends RenderData {
         for (int f = 0; f < lightSets.size(); f++) {
             DescriptorSet set = lightSets.get(f);
             for (int k = 0; k < 3; k++) {
-                set.updateDescriptorImageBuffer(context.getDevice(), fbo.getExtraImageView(k, f), world.getSampler(),
-                    VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1 + k, VK11.VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.image(fbo.getExtraImageView(k, f), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1 + k, DescriptorType.INPUT_ATTACHMENT);
             }
-            set.updateDescriptorImageBuffer(context.getDevice(), fbo.getDepthImageView(f), world.getSampler(),
-                VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, 4, VK11.VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
+            set.updateDescriptorImage(DescriptorSet.ImageDescriptor.image(fbo.getDepthImageView(f), VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL), 4, DescriptorType.INPUT_ATTACHMENT);
         }
         boundTargets = fbo;
     }
@@ -275,27 +264,20 @@ public class EntityRenderData extends RenderData {
         EntityShaderProgram program = er.getShaderProgram();
         for (int f = 0; f < ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT; f++) {
             DescriptorSet set = new DescriptorSet(context.getDevice(), program.getLightPool(), program.getLightLayout());
-            set.updateDescriptorBuffer(context.getDevice(), uniformBuffers.get(f), UBO_BYTES, 0, 0, VK11.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+            set.updateDescriptorBuffer(uniformBuffers.get(f), UBO_BYTES, 0, 0, DescriptorType.UNIFORM_BUFFER);
             for (int k = 0; k < 3; k++) {
-                set.updateDescriptorImageBuffer(context.getDevice(), er.getFramebufferObject().getExtraImageView(k, f), world.getSampler(),
-                    VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1 + k, VK11.VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.image(er.getFramebufferObject().getExtraImageView(k, f), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1 + k, DescriptorType.INPUT_ATTACHMENT);
             }
-            set.updateDescriptorImageBuffer(context.getDevice(), er.getFramebufferObject().getDepthImageView(f), world.getSampler(),
-                VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, 4, VK11.VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
+            set.updateDescriptorImage(DescriptorSet.ImageDescriptor.image(er.getFramebufferObject().getDepthImageView(f), VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL), 4, DescriptorType.INPUT_ATTACHMENT);
             for (int c = 0; c < ShadowMap.CASCADES; c++) {
-                set.updateDescriptorImageBuffer(context.getDevice(), shadowMap.getDepthView(f, c), world.getSampler(),
-                    VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, 5 + c, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(shadowMap.getDepthView(f, c), world.getSampler(), VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL), 5 + c, DescriptorType.COMBINED_IMAGE_SAMPLER);
             }
             for (int k = 0; k < SkyBox.NAMES.length; k++) {
-                set.updateDescriptorImageBuffer(context.getDevice(), skyBox.views[k], skyBox.sampler,
-                    VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, k < 7 ? 8 + k : 16, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(skyBox.views[k], skyBox.sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), k < 7 ? 8 + k : 16, DescriptorType.COMBINED_IMAGE_SAMPLER);
             }
-            set.updateDescriptorImageBuffer(context.getDevice(), atmosphere.getSkyViewView(f), atmosphere.getSkyViewSampler(),
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 17, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            set.updateDescriptorBuffer(context.getDevice(), atmosphere.getStateBuffer(f), AtmosphereLuts.STATE_BYTES, 0,
-                18, VK11.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-            set.updateDescriptorBuffer(context.getDevice(), localLights.getBuffer(f), localLights.getBytes(), 0,
-                15, VK11.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+            set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(atmosphere.getSkyViewView(f), atmosphere.getSkyViewSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 17, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            set.updateDescriptorBuffer(atmosphere.getStateBuffer(f), AtmosphereLuts.STATE_BYTES, 0, 18, DescriptorType.UNIFORM_BUFFER);
+            set.updateDescriptorBuffer(localLights.getBuffer(f), localLights.getBytes(), 0, 15, DescriptorType.STORAGE_BUFFER);
             lightSets.add(set);
         }
         boundTargets = entityRenderer.getFramebufferObject();
@@ -409,13 +391,25 @@ public class EntityRenderData extends RenderData {
             forwardCommandBuffers.addAll(entityRenderer.allocateSecondaryCommandBuffers(context.getDevice(), "G3WorldForward"));
         }
         if (parallelGeometry) {
-            geometryExecutor = Executors.newFixedThreadPool(GEOMETRY_WORKERS, r -> {
-                Thread t = new Thread(r, "geometry-recorder");
-                t.setDaemon(true);
-                return t;
-            });
             for (int w = 0; w < GEOMETRY_WORKERS; w++) {
-                geometryChunkCommandBuffers.add(entityRenderer.allocateDedicatedSecondaryCommandBuffers(context.getDevice(), "G3WorldChunk" + w));
+                final int worker = w;
+                ExecutorService workerExecutor = Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "geometry-recorder-" + worker);
+                    t.setDaemon(true);
+                    return t;
+                });
+                geometryWorkerExecutors.add(workerExecutor);
+                try {
+                    // Command pools are thread-confined in the Vulkan API. Allocation therefore happens on the same
+                    // single-thread executor that will record, reset, and eventually close this worker's buffers.
+                    geometryChunkCommandBuffers.add(workerExecutor.submit(() ->
+                        entityRenderer.allocateDedicatedSecondaryCommandBuffers(context.getDevice(), "G3WorldChunk" + worker)).get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException("Interrupted while allocating geometry command buffers", e);
+                } catch (java.util.concurrent.ExecutionException e) {
+                    throw new RuntimeException("Failed to allocate geometry command buffers", e);
+                }
             }
         } else {
             // allocates one secondary command buffer per frame in flight
@@ -510,14 +504,14 @@ public class EntityRenderData extends RenderData {
         int meshCount = world.getMeshSetCount();
         GpuProfiler profiler = GpuProfiler.instance();
         long[] workerTimes = new long[GEOMETRY_WORKERS];
-        List<Callable<RecordStats>> tasks = new ArrayList<>();
+        List<Future<RecordStats>> futures = new ArrayList<>();
         for (int w = 0; w < GEOMETRY_WORKERS; w++) {
             final int worker = w;
-            tasks.add(() -> {
+            futures.add(geometryWorkerExecutors.get(worker).submit(() -> {
                 long workerStart = System.nanoTime();
                 try (MemoryStack workerStack = MemoryStack.stackPush()) {
                     SecondaryCommandBuffer cb = geometryChunkCommandBuffers.get(worker).get(frame);
-                    VK11.vkResetCommandBuffer(cb.getCommandBuffer(), 0);
+                    cb.reset();
                     cb.beginRecording(workerStack, VK11.VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
                         entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(frame), 0);
                     if (worker == 0 && profiler != null) profiler.cmdWriteTimestamp(cb.getCommandBuffer(), frame, 8, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
@@ -527,11 +521,11 @@ public class EntityRenderData extends RenderData {
                     workerTimes[worker] = System.nanoTime() - workerStart;
                     return stats;
                 }
-            });
+            }));
         }
         try {
             RecordStats total = new RecordStats();
-            for (Future<RecordStats> future : geometryExecutor.invokeAll(tasks)) {
+            for (Future<RecordStats> future : futures) {
                 total.add(future.get());
             }
             long max = 0, sum = 0;
@@ -560,7 +554,7 @@ public class EntityRenderData extends RenderData {
             geometry = recordGeometryParallel(entityRenderer, shaderProgram, time);
         } else {
             SecondaryCommandBuffer cb = secondaryCommandBuffers.get(getFrameIndex());
-            VK11.vkResetCommandBuffer(cb.getCommandBuffer(), 0);
+            cb.reset();
             cb.beginRecording(stack, VK11.VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
                 entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(getFrameIndex()), 0);
             if (profiler != null) profiler.cmdWriteTimestamp(cb.getCommandBuffer(), getFrameIndex(), 8, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
@@ -575,7 +569,7 @@ public class EntityRenderData extends RenderData {
 
         if (RenderConfig.DEFERRED) {
             SecondaryCommandBuffer lcb = lightCommandBuffers.get(getFrameIndex());
-            VK11.vkResetCommandBuffer(lcb.getCommandBuffer(), 0);
+            lcb.reset();
             lcb.beginRecording(stack, VK11.VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
                 entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(getFrameIndex()), 1);
             if (profiler != null) profiler.cmdWriteTimestamp(lcb.getCommandBuffer(), getFrameIndex(), 10, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
@@ -588,7 +582,7 @@ public class EntityRenderData extends RenderData {
             long t2 = System.nanoTime();
 
             SecondaryCommandBuffer fcb = forwardCommandBuffers.get(getFrameIndex());
-            VK11.vkResetCommandBuffer(fcb.getCommandBuffer(), 0);
+            fcb.reset();
             fcb.beginRecording(stack, VK11.VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
                 entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(getFrameIndex()), 2);
             if (profiler != null) profiler.cmdWriteTimestamp(fcb.getCommandBuffer(), getFrameIndex(), 12, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
@@ -641,8 +635,8 @@ public class EntityRenderData extends RenderData {
         environment.update(1f / 60f, keyboard);
         entityRenderer.setClearColor(environment.fogColor);
         long tWait0 = System.nanoTime();
-        entityRenderer.getinFlightFences().get(getFrameIndex()).waitFor(stack, context.getDevice());
-        entityRenderer.getinFlightFences().get(getFrameIndex()).reset(stack, context.getDevice());
+        entityRenderer.getinFlightFences().get(getFrameIndex()).waitIndefinitely(stack);
+        entityRenderer.getinFlightFences().get(getFrameIndex()).reset(stack);
         long tStart = System.nanoTime();
         cpuWait += tStart - tWait0;
         if (SKY_MODE == 3) atmosphere.updateUniforms(getFrameIndex(), atmosphereUbo()); // slot's fence waited; environment already updated
@@ -701,16 +695,38 @@ public class EntityRenderData extends RenderData {
         }
     }
 
+    private void closeGeometryWorkers() throws InterruptedException, java.util.concurrent.ExecutionException {
+        for (int worker = 0; worker < geometryWorkerExecutors.size(); worker++) {
+            ExecutorService workerExecutor = geometryWorkerExecutors.get(worker);
+            final int workerIndex = worker;
+            workerExecutor.submit(() -> {
+                for (SecondaryCommandBuffer buffer : geometryChunkCommandBuffers.get(workerIndex)) {
+                    buffer.close();
+                }
+                List<CommandPool> pools = entityRenderer.getDedicatedSecondaryCommandPools("G3WorldChunk" + workerIndex);
+                if (pools != null) {
+                    for (CommandPool pool : pools) {
+                        pool.close();
+                    }
+                }
+                return null;
+            }).get();
+        }
+        for (ExecutorService workerExecutor : geometryWorkerExecutors) {
+            workerExecutor.shutdown();
+        }
+    }
+
     @Override
     public void close() throws Exception {
-        if (geometryExecutor != null) geometryExecutor.shutdown();
+        closeGeometryWorkers();
         for (VulkanBuffer b : uniformBuffers) {
-            b.destroy(context.getMemoryAllocator());
+            b.close();
         }
-        if (localLights != null) localLights.destroy();
-        if (atmosphere != null) atmosphere.destroy();
-        if (skyBox != null) skyBox.destroy(context.getDevice());
-        if (shadowMap != null) shadowMap.destroy(context.getDevice(), context.getMemoryAllocator());
+        if (localLights != null) localLights.close();
+        if (atmosphere != null) atmosphere.close();
+        if (skyBox != null) skyBox.close();
+        if (shadowMap != null) shadowMap.close();
         world.close();
     }
 }

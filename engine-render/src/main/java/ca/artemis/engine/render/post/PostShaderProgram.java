@@ -2,21 +2,22 @@ package ca.artemis.engine.render.post;
 
 import org.lwjgl.vulkan.VK11;
 
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorPool;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSetLayout;
-import ca.artemis.engine.vulkan.api.descriptor.PushConstantRange;
-import ca.artemis.engine.vulkan.api.framebuffer.RenderPass;
-import ca.artemis.engine.vulkan.api.framebuffer.SurfaceSupportDetails;
-import ca.artemis.engine.vulkan.api.pipeline.ColorBlendState;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.api.pipeline.RasterizationState;
-import ca.artemis.engine.vulkan.api.pipeline.ShaderModule;
-import ca.artemis.engine.vulkan.api.pipeline.SharderUtils.ShaderStageKind;
-import ca.artemis.engine.vulkan.api.pipeline.VertexInputState;
-import ca.artemis.engine.vulkan.api.pipeline.ViewportState;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.descriptor.DescriptorPool;
+import ca.artemis.vulkan.api.descriptor.DescriptorType;
+import ca.artemis.vulkan.api.descriptor.DescriptorSetLayout;
+import ca.artemis.vulkan.api.descriptor.PushConstantRange;
+import ca.artemis.vulkan.api.framebuffer.RenderPass;
+import ca.artemis.vulkan.api.framebuffer.SurfaceSupportDetails;
+import ca.artemis.vulkan.api.pipeline.ColorBlendState;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.vulkan.api.pipeline.RasterizationState;
+import ca.artemis.vulkan.api.pipeline.ShaderModule;
+import ca.artemis.vulkan.api.pipeline.ShaderUtils.ShaderStageKind;
+import ca.artemis.vulkan.api.pipeline.VertexInputState;
+import ca.artemis.vulkan.api.pipeline.ViewportState;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 import ca.artemis.engine.render.RenderingEngine;
 
 /** Pipelines for the HDR post chain: bright pass, separable blur and final composite. */
@@ -50,16 +51,16 @@ public class PostShaderProgram extends ShaderProgram {
     @Override
     public void close() throws Exception {
         VulkanDevice device = context.getDevice();
-        if (brightPipeline != null) brightPipeline.destroy(device);
-        if (blurPipeline != null) blurPipeline.destroy(device);
-        if (downsamplePipeline != null) downsamplePipeline.destroy(device);
+        if (brightPipeline != null) brightPipeline.close();
+        if (blurPipeline != null) blurPipeline.close();
+        if (downsamplePipeline != null) downsamplePipeline.close();
         super.close();
     }
 
     @Override
     protected DescriptorPool createDescriptorPool(VulkanDevice device) {
         return new DescriptorPool.Builder()
-            .addPoolSize(VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, RenderingEngine.MAX_FRAMES_IN_FLIGHT * 10)
+            .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER, RenderingEngine.MAX_FRAMES_IN_FLIGHT * 10)
             .setMaxSets(RenderingEngine.MAX_FRAMES_IN_FLIGHT * 7)
             .build(device);
     }
@@ -69,13 +70,13 @@ public class PostShaderProgram extends ShaderProgram {
         return new DescriptorSetLayout[] {
             // single-input passes (bright / blur)
             new DescriptorSetLayout.Builder()
-                .addDescriptorSetLayoutBinding(0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(0, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build(device),
             // composite: scene + narrow bloom + wide bloom
             new DescriptorSetLayout.Builder()
-                .addDescriptorSetLayoutBinding(0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-                .addDescriptorSetLayoutBinding(1, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-                .addDescriptorSetLayoutBinding(2, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(0, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(1, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(2, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build(device)
         };
     }
@@ -90,9 +91,9 @@ public class PostShaderProgram extends ShaderProgram {
         int quarterW = Math.max(1, halfW / 2);
         int quarterH = Math.max(1, halfH / 2);
 
-        if (brightPipeline != null) brightPipeline.destroy(device);
-        if (blurPipeline != null) blurPipeline.destroy(device);
-        if (downsamplePipeline != null) downsamplePipeline.destroy(device);
+        if (brightPipeline != null) brightPipeline.close();
+        if (blurPipeline != null) blurPipeline.close();
+        if (downsamplePipeline != null) downsamplePipeline.close();
         brightPipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_bright.frag", descriptorSetLayouts[0], halfW, halfH);
         blurPipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_blur.frag", descriptorSetLayouts[0], halfW, halfH);
         downsamplePipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_downsample.frag", descriptorSetLayouts[0], quarterW, quarterH);
@@ -102,8 +103,8 @@ public class PostShaderProgram extends ShaderProgram {
     private GraphicsPipeline buildFullscreenPipeline(VulkanDevice device, RenderPass renderPass, String fragmentShader,
             DescriptorSetLayout layout, int width, int height) {
         return new GraphicsPipeline.Builder()
-            .addShaderModule(new ShaderModule(device, "shaders/swapchain.vert", ShaderStageKind.VERTEX_SHADER))
-            .addShaderModule(new ShaderModule(device, fragmentShader, ShaderStageKind.FRAGMENT_SHADER))
+            .addShaderModule(createShaderModule(device, "shaders/swapchain.vert", ShaderStageKind.VERTEX_SHADER))
+            .addShaderModule(createShaderModule(device, fragmentShader, ShaderStageKind.FRAGMENT_SHADER))
             .setVertexInputState(new VertexInputState()
                 .addBinding(new VertexInputState.VertexInputBindingDescription(0, 20, VK11.VK_VERTEX_INPUT_RATE_VERTEX)
                     .addAttributes(0, VK11.VK_FORMAT_R32G32B32_SFLOAT, 0)
@@ -114,7 +115,7 @@ public class PostShaderProgram extends ShaderProgram {
             .setRasterizationState(new RasterizationState()
                 .setFrontFace(VK11.VK_FRONT_FACE_CLOCKWISE))
             .setColorBlendState(new ColorBlendState()
-                .addColorBlendAttachement(new ColorBlendState.ColorBlendAttachement(false,
+                .addColorBlendAttachment(new ColorBlendState.ColorBlendAttachment(false,
                     VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT |
                     VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT)))
             .setPushConstantRange(new PushConstantRange[]{

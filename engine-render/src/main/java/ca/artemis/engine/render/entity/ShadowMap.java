@@ -7,29 +7,29 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkRect2D;
 import org.lwjgl.vulkan.VkRenderPassBeginInfo;
 
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSetLayout;
-import ca.artemis.engine.vulkan.api.descriptor.PushConstantRange;
-import ca.artemis.engine.vulkan.api.framebuffer.RenderPass;
-import ca.artemis.engine.vulkan.api.memory.VulkanFramebuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanImage;
-import ca.artemis.engine.vulkan.api.memory.VulkanImageView;
-import ca.artemis.engine.vulkan.api.pipeline.ColorBlendState;
-import ca.artemis.engine.vulkan.api.pipeline.DepthStencilState;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.api.pipeline.RasterizationState;
-import ca.artemis.engine.vulkan.api.pipeline.ShaderModule;
-import ca.artemis.engine.vulkan.api.pipeline.SharderUtils.ShaderStageKind;
-import ca.artemis.engine.vulkan.api.pipeline.VertexInputState;
-import ca.artemis.engine.vulkan.api.pipeline.ViewportState;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.descriptor.DescriptorSetLayout;
+import ca.artemis.vulkan.api.descriptor.PushConstantRange;
+import ca.artemis.vulkan.api.framebuffer.RenderPass;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanFramebuffer;
+import ca.artemis.vulkan.api.memory.VulkanImage;
+import ca.artemis.vulkan.api.memory.VulkanImageView;
+import ca.artemis.vulkan.api.pipeline.ColorBlendState;
+import ca.artemis.vulkan.api.pipeline.DepthStencilState;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.vulkan.api.pipeline.RasterizationState;
+import ca.artemis.vulkan.api.pipeline.ShaderModule;
+import ca.artemis.vulkan.api.pipeline.ShaderUtils.ShaderStageKind;
+import ca.artemis.vulkan.api.pipeline.VertexInputState;
+import ca.artemis.vulkan.api.pipeline.ViewportState;
 
 /**
  * Cascaded sun shadow maps: one D32 depth image per (frame in flight, cascade), a depth-only
  * render pass and the caster pipeline. Rendered before the entity pass; sampled by light.frag.
  */
-public class ShadowMap {
+public class ShadowMap implements AutoCloseable {
 
     public static final int CASCADES = 3;
     public static final int SIZE = Integer.getInteger("artemis.shadowSize", 2048);
@@ -38,14 +38,15 @@ public class ShadowMap {
     public static final int PUSH_BYTES = 72;
 
     private final RenderPass renderPass;
-    private final VulkanImage[][] images = new VulkanImage[VulkanContext.MAX_FRAMES_IN_FLIGHT][CASCADES];
-    private final VulkanImageView[][] views = new VulkanImageView[VulkanContext.MAX_FRAMES_IN_FLIGHT][CASCADES];
-    private final VulkanFramebuffer[][] framebuffers = new VulkanFramebuffer[VulkanContext.MAX_FRAMES_IN_FLIGHT][CASCADES];
+    private final VulkanImage[][] images = new VulkanImage[ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT][CASCADES];
+    private final VulkanImageView[][] views = new VulkanImageView[ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT][CASCADES];
+    private final VulkanFramebuffer[][] framebuffers = new VulkanFramebuffer[ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT][CASCADES];
     private final GraphicsPipeline pipeline;
+    private final java.util.List<ShaderModule> shaderModules = new java.util.ArrayList<>();
 
     public ShadowMap(VulkanDevice device, VulkanMemoryAllocator allocator, DescriptorSetLayout materialLayout) {
         renderPass = new RenderPass.Builder()
-            .setDepthAttachment(new RenderPass.Attachement()
+            .setDepthAttachment(new RenderPass.Attachment()
                 .setFormat(DEPTH_FORMAT)
                 .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
@@ -54,14 +55,14 @@ public class ShadowMap {
                 .setStencilStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                 .setInitialLayout(VK11.VK_IMAGE_LAYOUT_UNDEFINED)
                 .setFinalLayout(VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL))
-            .addSubpass(new int[]{}, new int[]{}, 1)
-            .addDependency(VK11.VK_SUBPASS_EXTERNAL, 0,
+            .addSubpass(new RenderPass.Subpass(new int[]{}, new int[]{}, RenderPass.Subpass.DepthMode.READ_WRITE))
+            .addDependency(new RenderPass.Dependency(VK11.VK_SUBPASS_EXTERNAL, 0,
                 VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK11.VK_ACCESS_SHADER_READ_BIT | VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK11.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, false)
-            .addDependency(0, VK11.VK_SUBPASS_EXTERNAL,
+                VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT))
+            .addDependency(new RenderPass.Dependency(0, VK11.VK_SUBPASS_EXTERNAL,
                 VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK11.VK_ACCESS_SHADER_READ_BIT, false)
+                VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK11.VK_ACCESS_SHADER_READ_BIT))
             .build(device);
 
         for (int f = 0; f < images.length; f++) {
@@ -69,21 +70,22 @@ public class ShadowMap {
                 images[f][c] = new VulkanImage.Builder()
                     .setExtentWidth(SIZE).setExtentHeight(SIZE).setFormat(DEPTH_FORMAT)
                     .setUsage(VK11.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT)
+                    .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                     .build(allocator);
                 views[f][c] = new VulkanImageView.Builder()
                     .setImage(images[f][c].getHandle()).setFormat(DEPTH_FORMAT)
                     .setAspectMask(VK11.VK_IMAGE_ASPECT_DEPTH_BIT)
                     .build(device);
                 framebuffers[f][c] = new VulkanFramebuffer.Builder()
-                    .addAttachement(views[f][c]).setRenderPass(renderPass.getHandle())
+                    .addAttachment(views[f][c]).setRenderPass(renderPass.getHandle())
                     .setWidth(SIZE).setHeight(SIZE).setLayers(1)
                     .build(device);
             }
         }
 
         pipeline = new GraphicsPipeline.Builder()
-            .addShaderModule(new ShaderModule(device, "shaders/shadow.vert", ShaderStageKind.VERTEX_SHADER))
-            .addShaderModule(new ShaderModule(device, "shaders/shadow.frag", ShaderStageKind.FRAGMENT_SHADER))
+            .addShaderModule(ownShaderModule(device, "shaders/shadow.vert", ShaderStageKind.VERTEX_SHADER))
+            .addShaderModule(ownShaderModule(device, "shaders/shadow.frag", ShaderStageKind.FRAGMENT_SHADER))
             .setVertexInputState(new VertexInputState()
                 .addBinding(new VertexInputState.VertexInputBindingDescription(0, 48, VK11.VK_VERTEX_INPUT_RATE_VERTEX)
                     .addAttributes(0, VK11.VK_FORMAT_R32G32B32_SFLOAT, 0)
@@ -133,15 +135,22 @@ public class ShadowMap {
         VK11.vkCmdEndRenderPass(cb);
     }
 
-    public void destroy(VulkanDevice device, VulkanMemoryAllocator allocator) {
-        pipeline.destroy(device);
+    private ShaderModule ownShaderModule(VulkanDevice device, String path, ShaderStageKind stageKind) {
+        ShaderModule shaderModule = new ShaderModule(device, path, stageKind);
+        shaderModules.add(shaderModule);
+        return shaderModule;
+    }
+
+    public void close() {
+        pipeline.close();
+        for (int i = shaderModules.size() - 1; i >= 0; i--) shaderModules.get(i).close();
         for (int f = 0; f < images.length; f++) {
             for (int c = 0; c < CASCADES; c++) {
-                framebuffers[f][c].destroy(device);
-                views[f][c].destroy(device);
-                images[f][c].destroy(allocator);
+                framebuffers[f][c].close();
+                views[f][c].close();
+                images[f][c].close();
             }
         }
-        renderPass.destroy(device);
+        renderPass.close();
     }
 }

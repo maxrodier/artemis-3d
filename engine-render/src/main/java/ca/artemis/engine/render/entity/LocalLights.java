@@ -15,8 +15,9 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.util.vma.Vma;
 import org.lwjgl.vulkan.VK11;
 
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
 
 /**
  * Authored Gothic 3 point lights (assets/cooked/lights.clit). Each frame the nearest lights to the camera
@@ -24,7 +25,7 @@ import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
  *   vec4 header (x = count), then 2 vec4 per light: (pos xyz, radius), (rgb, intensity).
  * Selection is by distance only (lights behind the camera still light visible pixels near them).
  */
-public class LocalLights {
+public class LocalLights implements AutoCloseable {
 
     public static final int MAX_LIGHTS = Integer.getInteger("artemis.maxLights", 192);
     public static final float MAX_DISTANCE = Float.parseFloat(System.getProperty("artemis.lightDistance", "160"));
@@ -72,7 +73,7 @@ public class LocalLights {
                 buffers[f] = new VulkanBuffer.Builder()
                     .setLength(1).setSize((int) bytes)
                     .setBufferUsage(VK11.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
-                    .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                    .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                     .build(allocator);
                 Vma.vmaMapMemory(allocator.getHandle(), buffers[f].getAllocationHandle(), pp);
                 views[f] = pp.getFloatBuffer(0, (int) (bytes / 4));
@@ -120,10 +121,10 @@ public class LocalLights {
         return n;
     }
 
-    public void destroy() {
+    public void close() {
         for (int f = 0; f < buffers.length; f++) {
             Vma.vmaUnmapMemory(allocator.getHandle(), allocations[f]);
-            buffers[f].destroy(allocator);
+            buffers[f].close();
         }
     }
 }

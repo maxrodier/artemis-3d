@@ -2,6 +2,7 @@ package ca.artemis.vulkan.api.framebuffer;
 
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -21,19 +22,19 @@ import ca.artemis.vulkan.api.builder.SingleUseBuilder;
 /**
  * Immutable wrapper around a Vulkan render-pass handle.
  * <p>
- * Attachments and subpass structure are fixed when the render pass is built. The wrapper must be destroyed before its
- * logical device.
+ * Attachments, subpass structure, and dependencies are fixed when the render pass is built. The wrapper must be
+ * destroyed before its logical device.
  */
 public class RenderPass extends NativeResource {
 
     private final VulkanDevice device;
     private final long handle;
-    private final int colorAttachmentCount;
+    private final int[] colorAttachmentCounts;
 
-    private RenderPass(VulkanDevice device, long handle, int colorAttachmentCount) {
+    private RenderPass(VulkanDevice device, long handle, int[] colorAttachmentCounts) {
         this.device = Objects.requireNonNull(device, "device");
         this.handle = handle;
-        this.colorAttachmentCount = colorAttachmentCount;
+        this.colorAttachmentCounts = colorAttachmentCounts.clone();
     }
 
     /**
@@ -55,38 +56,50 @@ public class RenderPass extends NativeResource {
      * @return color attachment count
      */
     public int getColorAttachmentCount() {
+        return getColorAttachmentCount(0);
+    }
+
+    /**
+     * Returns the number of color attachments used by one subpass.
+     *
+     * @param subpass subpass index
+     * @return color attachment count for that subpass
+     */
+    public int getColorAttachmentCount(int subpass) {
         requireOpen();
-        return colorAttachmentCount;
+        if(subpass < 0 || subpass >= colorAttachmentCounts.length) {
+            throw new IllegalArgumentException("Subpass " + subpass + " is outside the render-pass subpass count " + colorAttachmentCounts.length);
+        }
+        return colorAttachmentCounts[subpass];
     }
 
     /**
      * Returns the number of subpasses in this render pass.
-     * <p>
-     * The current builder creates exactly one subpass; exposing the count keeps pipeline validation compatible with
-     * future multi-subpass render-pass construction.
      *
      * @return subpass count
      */
     public int getSubpassCount() {
         requireOpen();
-        return 1;
+        return colorAttachmentCounts.length;
     }
 
     /**
-     * Builder for a single-subpass render pass with zero or more color attachments and an optional depth attachment.
+     * Builder for a render pass with zero or more color attachments, an optional depth attachment, and either a
+     * conventional single subpass or an explicitly configured multi-subpass graph.
      */
     public static class Builder extends SingleUseBuilder {
 
         private final List<Attachment> colorAttachments = new ArrayList<>();
         private final List<Dependency> dependencies = new ArrayList<>();
+        private final List<Subpass> subpasses = new ArrayList<>();
         private Attachment depthAttachment;
 
         /**
-         * Creates the Vulkan render pass after validating all attachment descriptions.
+         * Creates the Vulkan render pass after validating attachment descriptions, subpass references, and dependencies.
          *
          * @param device logical device used for creation
          * @return the constructed render pass
-         * @throws IllegalStateException if required attachment state is missing
+         * @throws IllegalStateException if required attachment state is missing or inconsistent
          * @throws ca.artemis.vulkan.api.error.VulkanException if native creation fails
          */
         public RenderPass build(VulkanDevice device) {
@@ -95,8 +108,8 @@ public class RenderPass extends NativeResource {
             Objects.requireNonNull(device, "device");
 
             try(MemoryStack stack = MemoryStack.stackPush()) {
-                int size = depthAttachment == null ? colorAttachments.size() : colorAttachments.size() + 1;
-                VkAttachmentDescription.Buffer pAttachments = VkAttachmentDescription.calloc(size, stack);
+                int attachmentCount = depthAttachment == null ? colorAttachments.size() : colorAttachments.size() + 1;
+                VkAttachmentDescription.Buffer pAttachments = VkAttachmentDescription.calloc(attachmentCount, stack);
                 for(int i = 0; i < colorAttachments.size(); i++) {
                     buildAttachment(pAttachments.get(i), colorAttachments.get(i));
                 }
@@ -104,26 +117,54 @@ public class RenderPass extends NativeResource {
                     buildAttachment(pAttachments.get(colorAttachments.size()), depthAttachment);
                 }
 
-                VkAttachmentReference.Buffer pColorAttachments = VkAttachmentReference.calloc(colorAttachments.size(), stack);
-                for(int i = 0; i < colorAttachments.size(); i++) {
-                    buildAttachmentReference(pColorAttachments.get(i), i, VK11.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                boolean explicitSubpasses = !subpasses.isEmpty();
+                List<Subpass> effectiveSubpasses = explicitSubpasses ? subpasses : List.of(defaultSubpass());
+                VkSubpassDescription.Buffer pSubpasses = VkSubpassDescription.calloc(effectiveSubpasses.size(), stack);
+                int[] colorAttachmentCounts = new int[effectiveSubpasses.size()];
+                for(int i = 0; i < effectiveSubpasses.size(); i++) {
+                    Subpass subpass = effectiveSubpasses.get(i);
+                    colorAttachmentCounts[i] = subpass.getColorAttachments().length;
+
+                    VkAttachmentReference.Buffer pColorAttachments = null;
+                    if(subpass.getColorAttachments().length != 0) {
+                        pColorAttachments = VkAttachmentReference.calloc(subpass.getColorAttachments().length, stack);
+                        for(int c = 0; c < subpass.getColorAttachments().length; c++) {
+                            buildAttachmentReference(pColorAttachments.get(c), subpass.getColorAttachments()[c], VK11.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                        }
+                    }
+
+                    VkAttachmentReference.Buffer pInputAttachments = null;
+                    if(subpass.getInputAttachments().length != 0) {
+                        pInputAttachments = VkAttachmentReference.calloc(subpass.getInputAttachments().length, stack);
+                        for(int c = 0; c < subpass.getInputAttachments().length; c++) {
+                            int attachmentIndex = subpass.getInputAttachments()[c];
+                            boolean depthInput = depthAttachment != null && attachmentIndex == colorAttachments.size();
+                            buildAttachmentReference(pInputAttachments.get(c), attachmentIndex,
+                                depthInput ? VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        }
+                    }
+
+                    VkAttachmentReference pDepthAttachment = null;
+                    if(subpass.getDepthMode() != Subpass.DepthMode.NONE) {
+                        pDepthAttachment = VkAttachmentReference.calloc(stack);
+                        buildAttachmentReference(pDepthAttachment, colorAttachments.size(), subpass.getDepthMode() == Subpass.DepthMode.READ_WRITE
+                            ? VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                            : VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+                    }
+
+                    VkSubpassDescription description = pSubpasses.get(i)
+                        .pipelineBindPoint(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS)
+                        .pDepthStencilAttachment(pDepthAttachment);
+                    if(pColorAttachments != null) {
+                        description.colorAttachmentCount(subpass.getColorAttachments().length)
+                            .pColorAttachments(pColorAttachments);
+                    }
+                    if(pInputAttachments != null) {
+                        description.pInputAttachments(pInputAttachments);
+                    }
                 }
 
-                VkAttachmentReference pDepthAttachment = null;
-                if(depthAttachment != null) {
-                    pDepthAttachment = VkAttachmentReference.calloc(stack);
-                    buildAttachmentReference(pDepthAttachment, colorAttachments.size(), VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-                }
-
-                //TODO : Externalize subpasses and subpasses dependencies
-                VkSubpassDescription.Buffer pSubpasses = VkSubpassDescription.calloc(1, stack);
-                pSubpasses.get(0)
-                    .pipelineBindPoint(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS)
-                    .colorAttachmentCount(colorAttachments.size())
-                    .pColorAttachments(pColorAttachments)
-                    .pDepthStencilAttachment(pDepthAttachment);
-
-                List<Dependency> effectiveDependencies = dependencies.isEmpty() ? defaultDependencies() : dependencies;
+                List<Dependency> effectiveDependencies = dependencies.isEmpty() && !explicitSubpasses ? defaultDependencies() : dependencies;
                 VkSubpassDependency.Buffer pDependencies = VkSubpassDependency.calloc(effectiveDependencies.size(), stack);
                 for(int i = 0; i < effectiveDependencies.size(); i++) {
                     Dependency dependency = effectiveDependencies.get(i);
@@ -133,7 +174,8 @@ public class RenderPass extends NativeResource {
                         .srcStageMask(dependency.srcStageMask)
                         .srcAccessMask(dependency.srcAccessMask)
                         .dstStageMask(dependency.dstStageMask)
-                        .dstAccessMask(dependency.dstAccessMask);
+                        .dstAccessMask(dependency.dstAccessMask)
+                        .dependencyFlags(dependency.dependencyFlags);
                 }
 
                 VkRenderPassCreateInfo pCreateInfo = VkRenderPassCreateInfo.calloc(stack)
@@ -145,8 +187,16 @@ public class RenderPass extends NativeResource {
                 LongBuffer pRenderPass = stack.callocLong(1);
                 int result = VK11.vkCreateRenderPass(device.getHandle(), pCreateInfo, null, pRenderPass);
                 VulkanResult.check(result, "create render pass");
-                return new RenderPass(device, pRenderPass.get(0), colorAttachments.size());
+                return new RenderPass(device, pRenderPass.get(0), colorAttachmentCounts);
             }
+        }
+
+        private Subpass defaultSubpass() {
+            int[] colors = new int[colorAttachments.size()];
+            for(int i = 0; i < colors.length; i++) {
+                colors[i] = i;
+            }
+            return new Subpass(colors, new int[0], depthAttachment == null ? Subpass.DepthMode.NONE : Subpass.DepthMode.READ_WRITE);
         }
 
         private void validate() {
@@ -159,6 +209,74 @@ public class RenderPass extends NativeResource {
             if(depthAttachment != null) {
                 depthAttachment.validate();
             }
+
+            int attachmentCount = colorAttachments.size() + (depthAttachment == null ? 0 : 1);
+            int depthIndex = colorAttachments.size();
+            for(int subpassIndex = 0; subpassIndex < subpasses.size(); subpassIndex++) {
+                Subpass subpass = subpasses.get(subpassIndex);
+                for(int color : subpass.getColorAttachments()) {
+                    if(color < 0 || color >= colorAttachments.size()) {
+                        throw new IllegalStateException("Subpass " + subpassIndex + " references color attachment " + color
+                            + " outside the color attachment count " + colorAttachments.size());
+                    }
+                }
+                for(int input : subpass.getInputAttachments()) {
+                    if(input < 0 || input >= attachmentCount) {
+                        throw new IllegalStateException("Subpass " + subpassIndex + " references input attachment " + input
+                            + " outside the attachment count " + attachmentCount);
+                    }
+                    if(contains(subpass.getColorAttachments(), input)) {
+                        throw new IllegalStateException("Subpass " + subpassIndex + " uses attachment " + input
+                            + " as both color and input");
+                    }
+                }
+                if(subpass.getDepthMode() != Subpass.DepthMode.NONE && depthAttachment == null) {
+                    throw new IllegalStateException("Subpass " + subpassIndex + " uses depth but the render pass has no depth attachment");
+                }
+                if(subpass.getDepthMode() != Subpass.DepthMode.NONE && contains(subpass.getInputAttachments(), depthIndex)
+                    && subpass.getDepthMode() == Subpass.DepthMode.READ_WRITE) {
+                    throw new IllegalStateException("Subpass " + subpassIndex + " cannot use depth as read-write attachment and input simultaneously");
+                }
+                if(hasDuplicates(subpass.getColorAttachments())) {
+                    throw new IllegalStateException("Subpass " + subpassIndex + " contains duplicate color attachment references");
+                }
+                if(hasDuplicates(subpass.getInputAttachments())) {
+                    throw new IllegalStateException("Subpass " + subpassIndex + " contains duplicate input attachment references");
+                }
+            }
+
+            int subpassCount = Math.max(1, subpasses.size());
+            for(Dependency dependency : dependencies) {
+                validateDependencySubpass(dependency.srcSubpass, subpassCount, "source");
+                validateDependencySubpass(dependency.dstSubpass, subpassCount, "destination");
+            }
+        }
+
+        private static void validateDependencySubpass(int subpass, int subpassCount, String endpoint) {
+            if(subpass != VK11.VK_SUBPASS_EXTERNAL && (subpass < 0 || subpass >= subpassCount)) {
+                throw new IllegalStateException("Dependency " + endpoint + " subpass " + subpass
+                    + " is outside the subpass count " + subpassCount);
+            }
+        }
+
+        private static boolean contains(int[] values, int wanted) {
+            for(int value : values) {
+                if(value == wanted) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean hasDuplicates(int[] values) {
+            for(int i = 0; i < values.length; i++) {
+                for(int j = i + 1; j < values.length; j++) {
+                    if(values[i] == values[j]) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         private List<Dependency> defaultDependencies() {
@@ -212,8 +330,21 @@ public class RenderPass extends NativeResource {
         }
 
         /**
-         * Adds an explicit subpass dependency. If any dependency is added, the builder uses only the explicit list
-         * instead of its single-subpass color/depth defaults.
+         * Adds an explicit subpass. Adding at least one subpass switches the builder from its conventional
+         * single-subpass mode to the explicit subpass list.
+         *
+         * @param subpass immutable subpass description
+         * @return this builder
+         */
+        public Builder addSubpass(Subpass subpass) {
+            validateNotConsumed();
+            subpasses.add(Objects.requireNonNull(subpass, "subpass"));
+            return this;
+        }
+
+        /**
+         * Adds an explicit subpass dependency. In single-subpass mode, adding any dependency replaces the default
+         * dependency pair. In explicit multi-subpass mode, only the explicit dependency list is used.
          *
          * @param dependency dependency description
          * @return this builder
@@ -222,6 +353,47 @@ public class RenderPass extends NativeResource {
             validateNotConsumed();
             dependencies.add(Objects.requireNonNull(dependency, "dependency"));
             return this;
+        }
+    }
+
+    /**
+     * Immutable description of one subpass.
+     */
+    public static final class Subpass {
+
+        private final int[] colorAttachments;
+        private final int[] inputAttachments;
+        private final DepthMode depthMode;
+
+        public Subpass(int[] colorAttachments, int[] inputAttachments, DepthMode depthMode) {
+            this.colorAttachments = Objects.requireNonNull(colorAttachments, "colorAttachments").clone();
+            this.inputAttachments = Objects.requireNonNull(inputAttachments, "inputAttachments").clone();
+            this.depthMode = Objects.requireNonNull(depthMode, "depthMode");
+        }
+
+        public int[] getColorAttachments() {
+            return colorAttachments.clone();
+        }
+
+        public int[] getInputAttachments() {
+            return inputAttachments.clone();
+        }
+
+        public DepthMode getDepthMode() {
+            return depthMode;
+        }
+
+        @Override
+        public String toString() {
+            return "Subpass[colors=" + Arrays.toString(colorAttachments) + ", inputs=" + Arrays.toString(inputAttachments)
+                + ", depthMode=" + depthMode + "]";
+        }
+
+        /** Depth attachment behavior for a subpass. */
+        public enum DepthMode {
+            NONE,
+            READ_WRITE,
+            READ_ONLY
         }
     }
 
@@ -236,8 +408,13 @@ public class RenderPass extends NativeResource {
         private final int srcAccessMask;
         private final int dstStageMask;
         private final int dstAccessMask;
+        private final int dependencyFlags;
 
         public Dependency(int srcSubpass, int dstSubpass, int srcStageMask, int srcAccessMask, int dstStageMask, int dstAccessMask) {
+            this(srcSubpass, dstSubpass, srcStageMask, srcAccessMask, dstStageMask, dstAccessMask, 0);
+        }
+
+        public Dependency(int srcSubpass, int dstSubpass, int srcStageMask, int srcAccessMask, int dstStageMask, int dstAccessMask, int dependencyFlags) {
             if(srcStageMask == 0 || dstStageMask == 0) {
                 throw new IllegalArgumentException("Dependency source and destination stage masks must not be zero");
             }
@@ -247,6 +424,7 @@ public class RenderPass extends NativeResource {
             this.srcAccessMask = srcAccessMask;
             this.dstStageMask = dstStageMask;
             this.dstAccessMask = dstAccessMask;
+            this.dependencyFlags = dependencyFlags;
         }
     }
 

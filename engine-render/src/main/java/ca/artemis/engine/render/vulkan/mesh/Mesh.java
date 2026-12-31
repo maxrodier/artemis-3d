@@ -1,4 +1,4 @@
-package ca.artemis.engine.vulkan.core.mesh;
+package ca.artemis.engine.render.vulkan.mesh;
 
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -15,14 +15,15 @@ import org.lwjgl.vulkan.VkQueue;
 import ca.artemis.engine.maths.Vector2f;
 import ca.artemis.engine.maths.Vector3f;
 import ca.artemis.engine.utils.FileUtils;
-import ca.artemis.engine.vulkan.api.commands.CommandBufferUtils;
-import ca.artemis.engine.vulkan.api.commands.CommandPool;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.core.mesh.Vertex.VertexKind;
+import ca.artemis.vulkan.api.commands.CommandBufferUtils;
+import ca.artemis.vulkan.api.commands.CommandPool;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.engine.render.vulkan.mesh.Vertex.VertexKind;
 
-public class Mesh {
+public class Mesh implements AutoCloseable {
     
     private final VulkanBuffer vertexBuffer;
     private final VulkanBuffer indexBuffer;
@@ -32,9 +33,9 @@ public class Mesh {
         this.indexBuffer = createIndexBuffer(device, allocator, graphicsQueue, commandPool, indices);
     }
 
-    public void destroy(VulkanMemoryAllocator allocator) {
-        this.indexBuffer.destroy(allocator);
-        this.vertexBuffer.destroy(allocator);
+    public void close() {
+        this.indexBuffer.close();
+        this.vertexBuffer.close();
     }
 
     private static VulkanBuffer createVertexBuffer(VulkanDevice device, VulkanMemoryAllocator allocator, VkQueue graphicsQueue, CommandPool commandPool, Vertex[] vertices, VertexKind vertexKind) {
@@ -45,7 +46,7 @@ public class Mesh {
 			.setLength(bufferLength)
 			.setSize(bufferSize)
 			.setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-			.setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_ONLY)
+			.setMemoryIntent(MemoryIntent.STAGING_UPLOAD)
 			.build(allocator);
     	
         PointerBuffer ppData = MemoryUtil.memAllocPointer(1); //TODO: Change this for stack allocation
@@ -95,11 +96,11 @@ public class Mesh {
 			.setLength(bufferLength)
 			.setSize(bufferSize)
 			.setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-			.setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+			.setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
 			.build(allocator);
 
 		CommandBufferUtils.copyBuffer(device, graphicsQueue, commandPool, stagingBuffer, vertexBuffer, bufferLength * bufferSize);
-        stagingBuffer.destroy(allocator);
+        stagingBuffer.close();
         
         return vertexBuffer;
     }
@@ -112,7 +113,7 @@ public class Mesh {
             .setLength(bufferLength)
             .setSize(bufferSize)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_ONLY)
+            .setMemoryIntent(MemoryIntent.STAGING_UPLOAD)
             .build(allocator);
 
     	PointerBuffer ppData = MemoryUtil.memAllocPointer(1);
@@ -128,11 +129,11 @@ public class Mesh {
 			.setLength(bufferLength)
 			.setSize(bufferSize)
 			.setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
-			.setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+			.setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
 			.build(allocator);
 
 		CommandBufferUtils.copyBuffer(device, graphicsQueue, commandPool,stagingBuffer, indexBuffer, bufferLength * bufferSize);
-        stagingBuffer.destroy(allocator);
+        stagingBuffer.close();
         
         return indexBuffer;
     }

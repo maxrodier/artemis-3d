@@ -15,12 +15,13 @@ import org.lwjgl.util.vma.Vma;
 import org.lwjgl.vulkan.VK11;
 import org.lwjgl.vulkan.VkQueue;
 
-import ca.artemis.engine.vulkan.api.commands.CommandBufferUtils;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanImage;
-import ca.artemis.engine.vulkan.api.memory.VulkanImageView;
+import ca.artemis.vulkan.api.commands.CommandBufferUtils;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanImage;
+import ca.artemis.vulkan.api.memory.VulkanImageView;
 import ca.artemis.game.assets.Ximg;
 
 /**
@@ -146,6 +147,7 @@ public class WorldTextures {
             .setMipLevels(mipLevels)
             .setFormat(vkFormat)
             .setUsage(VK11.VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
 
         CommandBufferUtils.transitionImageLayout(device, graphicsQueue, uploader.pool(), image, vkFormat,
@@ -155,7 +157,7 @@ public class WorldTextures {
         VulkanBuffer staging = new VulkanBuffer.Builder()
             .setLength(payloadSize).setSize(1)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_ONLY)
+            .setMemoryIntent(MemoryIntent.STAGING_UPLOAD)
             .build(allocator);
         PointerBuffer pp = MemoryUtil.memAllocPointer(1);
         Vma.vmaMapMemory(allocator.getHandle(), staging.getAllocationHandle(), pp);
@@ -168,7 +170,7 @@ public class WorldTextures {
         for (int i = 0; i < mipLevels; i++) offsets[i] -= 148;
         CommandBufferUtils.copyBufferToImageMipChain(device, graphicsQueue, uploader.pool(), staging, image,
             w, h, mipLevels, offsets);
-        staging.destroy(allocator);
+        staging.close();
 
         CommandBufferUtils.transitionImageLayout(device, graphicsQueue, uploader.pool(), image, vkFormat,
             VK11.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mipLevels);
@@ -204,6 +206,7 @@ public class WorldTextures {
             .setMipLevels(mipLevels)
             .setFormat(vkFormat)
             .setUsage(VK11.VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
 
         CommandBufferUtils.transitionImageLayout(device, graphicsQueue, uploader.pool(), image, vkFormat,
@@ -213,7 +216,7 @@ public class WorldTextures {
         VulkanBuffer staging = new VulkanBuffer.Builder()
             .setLength(payloadSize).setSize(1)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_ONLY)
+            .setMemoryIntent(MemoryIntent.STAGING_UPLOAD)
             .build(allocator);
         PointerBuffer pp = MemoryUtil.memAllocPointer(1);
         Vma.vmaMapMemory(allocator.getHandle(), staging.getAllocationHandle(), pp);
@@ -228,7 +231,7 @@ public class WorldTextures {
         for (int i = 0; i < mipLevels; i++) offsets[i] = ximg.levels().get(i).offset() - ximg.dataStart();
         CommandBufferUtils.copyBufferToImageMipChain(device, graphicsQueue, uploader.pool(), staging, image,
             ximg.width(), ximg.height(), mipLevels, offsets);
-        staging.destroy(allocator);
+        staging.close();
 
         CommandBufferUtils.transitionImageLayout(device, graphicsQueue, uploader.pool(), image, vkFormat,
             VK11.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mipLevels);
@@ -250,6 +253,7 @@ public class WorldTextures {
         VulkanImage image = new VulkanImage.Builder()
             .setExtentWidth(w).setExtentHeight(h).setMipLevels(1).setFormat(vkFormat)
             .setUsage(VK11.VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         CommandBufferUtils.transitionImageLayout(device, graphicsQueue, uploader.pool(), image, vkFormat,
             VK11.VK_IMAGE_LAYOUT_UNDEFINED, VK11.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1);
@@ -257,7 +261,7 @@ public class WorldTextures {
         VulkanBuffer staging = new VulkanBuffer.Builder()
             .setLength(bytes / 4).setSize(4)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_ONLY)
+            .setMemoryIntent(MemoryIntent.STAGING_UPLOAD)
             .build(allocator);
         PointerBuffer pp = MemoryUtil.memAllocPointer(1);
         Vma.vmaMapMemory(allocator.getHandle(), staging.getAllocationHandle(), pp);
@@ -265,7 +269,7 @@ public class WorldTextures {
         Vma.vmaUnmapMemory(allocator.getHandle(), staging.getAllocationHandle());
         MemoryUtil.memFree(pp);
         CommandBufferUtils.copyBufferToImage(device, graphicsQueue, uploader.pool(), staging, image, w, h);
-        staging.destroy(allocator);
+        staging.close();
         CommandBufferUtils.transitionImageLayout(device, graphicsQueue, uploader.pool(), image, vkFormat,
             VK11.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1);
         VulkanImageView view = new VulkanImageView.Builder()
@@ -306,6 +310,7 @@ public class WorldTextures {
             .setMipLevels(mipLevels)
             .setFormat(vkFormat)
             .setUsage(VK11.VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK11.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
 
         CommandBufferUtils.transitionImageLayout(device, graphicsQueue, uploader.pool(), image, vkFormat,
@@ -314,7 +319,7 @@ public class WorldTextures {
         VulkanBuffer staging = new VulkanBuffer.Builder()
             .setLength(w * h).setSize(4)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_ONLY)
+            .setMemoryIntent(MemoryIntent.STAGING_UPLOAD)
             .build(allocator);
         PointerBuffer pp = MemoryUtil.memAllocPointer(1);
         Vma.vmaMapMemory(allocator.getHandle(), staging.getAllocationHandle(), pp);
@@ -324,7 +329,7 @@ public class WorldTextures {
         MemoryUtil.memFree(pp);
 
         CommandBufferUtils.copyBufferToImage(device, graphicsQueue, uploader.pool(), staging, image, w, h);
-        staging.destroy(allocator);
+        staging.close();
 
         CommandBufferUtils.generateMipmaps(device, graphicsQueue, uploader.pool(), image, w, h, mipLevels);
 

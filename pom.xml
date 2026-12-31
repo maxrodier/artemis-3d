@@ -13,7 +13,6 @@
         <module>artemis-debug-core</module>
         <module>artemis-debug-http</module>
         <module>engine-core</module>
-        <module>engine-vulkan</module>
         <module>engine-render</module>
         <module>game</module>
         <module>tools-cook</module>

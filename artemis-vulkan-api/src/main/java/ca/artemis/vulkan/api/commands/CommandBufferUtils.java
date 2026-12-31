@@ -79,6 +79,65 @@ public class CommandBufferUtils {
     }
 
     /**
+     * Copies a tightly packed mip chain into successive image mip levels using explicit per-level buffer offsets.
+     * <p>
+     * The image is assumed to already be in {@code VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}. Row data in the source
+     * buffer is tightly packed for every level.
+     *
+     * @param device logical device used to allocate the temporary command buffer
+     * @param queue queue to which the copy is submitted
+     * @param commandPool command pool used for the temporary command buffer
+     * @param buffer source buffer
+     * @param image destination image
+     * @param width base-level width in pixels
+     * @param height base-level height in pixels
+     * @param mipLevels number of mip levels to copy
+     * @param levelOffsets byte offset of each mip level in the source buffer
+     */
+    public static void copyBufferToImageMipChain(VulkanDevice device, VkQueue queue, CommandPool commandPool,
+                                                 VulkanBuffer buffer, VulkanImage image,
+                                                 int width, int height, int mipLevels, long[] levelOffsets) {
+        validateImageCopyDimensions(width, height);
+        if(mipLevels <= 0) {
+            throw new IllegalArgumentException("Mip level count must be positive");
+        }
+        Objects.requireNonNull(levelOffsets, "levelOffsets");
+        if(levelOffsets.length < mipLevels) {
+            throw new IllegalArgumentException("Mip level offset array must contain every copied level");
+        }
+        for(int i = 0; i < mipLevels; i++) {
+            if(levelOffsets[i] < 0) {
+                throw new IllegalArgumentException("Mip level buffer offsets must not be negative");
+            }
+        }
+
+        executeOneTimeCommands(device, queue, commandPool, (commandBuffer, stack) -> {
+            VkBufferImageCopy.Buffer pRegions = VkBufferImageCopy.calloc(mipLevels, stack);
+            int levelWidth = width;
+            int levelHeight = height;
+            for(int level = 0; level < mipLevels; level++) {
+                VkImageSubresourceLayers subresourceLayers = VkImageSubresourceLayers.calloc(stack)
+                    .aspectMask(VK11.VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(level)
+                    .baseArrayLayer(0)
+                    .layerCount(1);
+                final int extentWidth = levelWidth;
+                final int extentHeight = levelHeight;
+                pRegions.get(level)
+                    .bufferOffset(levelOffsets[level])
+                    .bufferRowLength(0)
+                    .bufferImageHeight(0)
+                    .imageSubresource(subresourceLayers)
+                    .imageOffset(e -> e.set(0, 0, 0))
+                    .imageExtent(e -> e.set(extentWidth, extentHeight, 1));
+                levelWidth = Math.max(1, levelWidth / 2);
+                levelHeight = Math.max(1, levelHeight / 2);
+            }
+            commandBuffer.copyBufferToImage(buffer, image, pRegions);
+        });
+    }
+
+    /**
      * Records a tightly packed buffer-to-image copy into an already recording command buffer.
      *
      * @param commandBuffer recording command buffer

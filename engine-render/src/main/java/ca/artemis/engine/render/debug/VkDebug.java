@@ -1,4 +1,4 @@
-package ca.artemis.engine.vulkan.api.debug;
+package ca.artemis.engine.render.debug;
 
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.EXTDebugUtils;
@@ -7,7 +7,7 @@ import org.lwjgl.vulkan.VkDebugUtilsLabelEXT;
 import org.lwjgl.vulkan.VkDebugUtilsObjectNameInfoEXT;
 import org.lwjgl.vulkan.VK11;
 
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanDevice;
 
 /**
  * Debug labels and object names for RenderDoc / validation diagnostics.

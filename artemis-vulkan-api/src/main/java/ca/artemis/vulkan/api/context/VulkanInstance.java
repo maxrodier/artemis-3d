@@ -30,12 +30,13 @@ import ca.artemis.vulkan.api.error.VulkanResult;
  */
 public class VulkanInstance extends NativeResource {
 
-    private static final String DEFAULT_APPLICATION_NAME = "Artemis 2D";
-    private static final String DEFAULT_ENGINE_NAME = "Artemis 2D Engine";
+    private static final String DEFAULT_APPLICATION_NAME = "Artemis";
+    private static final String DEFAULT_ENGINE_NAME = "Artemis Engine";
 
     private final VkInstance handle;
     private final VkDebugUtilsMessengerCallbackEXT debugCallback;
     private final long debugMessenger;
+    private final boolean debugUtilsEnabled;
 
     /**
      * Creates an instance using the default application name, engine name, and disabled validation.
@@ -54,10 +55,16 @@ public class VulkanInstance extends NativeResource {
      */
     public VulkanInstance(String applicationName, String engineName, boolean validationEnabled) {
         this.debugCallback = validationEnabled ? createDebugCallback() : null;
+        this.debugUtilsEnabled = isDebugUtilsExtensionAvailable();
+        if(validationEnabled && !debugUtilsEnabled) {
+            debugCallback.free();
+            throw new IllegalStateException(EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+                + " is required for validation diagnostics but is not available");
+        }
         VkInstance createdInstance = null;
         long createdMessenger = 0;
         try {
-            createdInstance = createHandle(applicationName, engineName, validationEnabled, debugCallback);
+            createdInstance = createHandle(applicationName, engineName, validationEnabled, debugUtilsEnabled, debugCallback);
             createdMessenger = validationEnabled ? createDebugMessenger(createdInstance, debugCallback) : 0;
         } catch(RuntimeException | Error e) {
             if(createdInstance != null) {
@@ -91,8 +98,18 @@ public class VulkanInstance extends NativeResource {
         return handle;
     }
 
+    /**
+     * Returns whether the debug-utils instance extension was available and enabled.
+     *
+     * @return true when debug labels and object naming may be used
+     */
+    public boolean isDebugUtilsEnabled() {
+        requireOpen();
+        return debugUtilsEnabled;
+    }
+
     private VkInstance createHandle(String applicationName, String engineName, boolean validationEnabled,
-        VkDebugUtilsMessengerCallbackEXT callback) {
+        boolean enableDebugUtils, VkDebugUtilsMessengerCallbackEXT callback) {
         try(MemoryStack stack = MemoryStack.stackPush()) {
             PointerBuffer ppRequiredExtentions = GLFWVulkan.glfwGetRequiredInstanceExtensions();
             if(ppRequiredExtentions == null) {
@@ -100,7 +117,22 @@ public class VulkanInstance extends NativeResource {
             }
 
             PointerBuffer ppEnabledLayerNames = null;
-            PointerBuffer ppEnabledExtensionNames = ppRequiredExtentions;
+            boolean debugUtilsAlreadyPresent = false;
+            for(int i = 0; i < ppRequiredExtentions.remaining(); i++) {
+                if(EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME.equals(MemoryUtil.memUTF8(ppRequiredExtentions.get(i)))) {
+                    debugUtilsAlreadyPresent = true;
+                    break;
+                }
+            }
+            int debugUtilsExtensionCount = enableDebugUtils && !debugUtilsAlreadyPresent ? 1 : 0;
+            PointerBuffer ppEnabledExtensionNames = stack.callocPointer(ppRequiredExtentions.remaining() + debugUtilsExtensionCount);
+            for(int i = 0; i < ppRequiredExtentions.remaining(); i++) {
+                ppEnabledExtensionNames.put(ppRequiredExtentions.get(i));
+            }
+            if(debugUtilsExtensionCount != 0) {
+                ppEnabledExtensionNames.put(stack.UTF8(EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
+            }
+            ppEnabledExtensionNames.flip();
             VkDebugUtilsMessengerCreateInfoEXT pDebugCreateInfo = null;
             if(validationEnabled) {
                 requireValidationLayer(stack);
@@ -112,22 +144,6 @@ public class VulkanInstance extends NativeResource {
                     ppEnabledLayerNames.put(pEnabledLayerName);
                 }
                 ppEnabledLayerNames.flip();
-
-                boolean debugUtilsAlreadyPresent = false;
-                for(int i = 0; i < ppRequiredExtentions.remaining(); i++) {
-                    if(EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME.equals(MemoryUtil.memUTF8(ppRequiredExtentions.get(i)))) {
-                        debugUtilsAlreadyPresent = true;
-                        break;
-                    }
-                }
-                ppEnabledExtensionNames = stack.callocPointer(ppRequiredExtentions.remaining() + (debugUtilsAlreadyPresent ? 0 : 1));
-                for(int i = 0; i < ppRequiredExtentions.remaining(); i++) {
-                    ppEnabledExtensionNames.put(ppRequiredExtentions.get(i));
-                }
-                if(!debugUtilsAlreadyPresent) {
-                    ppEnabledExtensionNames.put(stack.UTF8(EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
-                }
-                ppEnabledExtensionNames.flip();
                 pDebugCreateInfo = createDebugMessengerCreateInfo(stack, callback);
             }
 
@@ -209,6 +225,23 @@ public class VulkanInstance extends NativeResource {
         if((type & EXTDebugUtils.VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT) != 0) return "performance";
         if((type & EXTDebugUtils.VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) != 0) return "validation";
         return "general";
+    }
+
+    private boolean isDebugUtilsExtensionAvailable() {
+        try(MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer pExtensionCount = stack.callocInt(1);
+            VulkanResult.check(VK11.vkEnumerateInstanceExtensionProperties((ByteBuffer) null, pExtensionCount, null),
+                "enumerate Vulkan instance extensions");
+            org.lwjgl.vulkan.VkExtensionProperties.Buffer extensions = org.lwjgl.vulkan.VkExtensionProperties.calloc(pExtensionCount.get(0), stack);
+            VulkanResult.check(VK11.vkEnumerateInstanceExtensionProperties((ByteBuffer) null, pExtensionCount, extensions),
+                "enumerate Vulkan instance extensions");
+            for(int i = 0; i < pExtensionCount.get(0); i++) {
+                if(EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME.equals(extensions.get(i).extensionNameString())) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     private void requireValidationLayer(MemoryStack stack) {

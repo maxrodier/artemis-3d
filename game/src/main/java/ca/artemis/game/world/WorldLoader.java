@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 
 import org.lwjgl.system.MemoryUtil;
-import org.lwjgl.util.vma.Vma;
 import org.lwjgl.vulkan.VK11;
 
 import com.google.gson.JsonArray;
@@ -25,10 +24,11 @@ import static ca.artemis.game.world.GpuUploader.readUtf;
 import static ca.artemis.game.world.GpuUploader.toByteBuffer;
 
 import ca.artemis.engine.render.RenderConfig;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
 
 /**
  * World loading: the cooked binary fast path (meshes.cmesh / instances.cinst /
@@ -189,7 +189,7 @@ System.out.println("[world] geometry done: meshSets=" + meshSets.size() + " lod1
                 g.vertexBuffer = new VulkanBuffer.Builder()
                     .setLength(vertexCount).setSize(48)
                     .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                    .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                    .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                     .build(allocator);
                 uploader.queueUpload(g.vertexBuffer, vdata);
 
@@ -199,7 +199,7 @@ System.out.println("[world] geometry done: meshSets=" + meshSets.size() + " lod1
                 g.indexBuffer = new VulkanBuffer.Builder()
                     .setLength(indexCount).setSize(4)
                     .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                    .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                    .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                     .build(allocator);
                 uploader.queueUpload(g.indexBuffer, idata);
 
@@ -423,14 +423,14 @@ System.out.println("[world] geometry done: meshSets=" + meshSets.size() + " lod1
         g.vertexBuffer = new VulkanBuffer.Builder()
             .setLength(m.vertices.length / 12).setSize(48)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(g.vertexBuffer, toByteBuffer(m.vertices));
 
         g.indexBuffer = new VulkanBuffer.Builder()
             .setLength(m.indices.length).setSize(4)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(g.indexBuffer, toByteBuffer(m.indices));
 

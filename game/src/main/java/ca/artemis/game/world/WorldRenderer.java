@@ -14,12 +14,13 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.engine.render.RenderingEngine;
 import ca.artemis.engine.render.scene.RecordStats;
-import ca.artemis.engine.vulkan.api.commands.SecondaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 
 /**
  * Per-frame world rendering state: frustum-culled instance streams (LOD0 forward /
@@ -107,7 +108,7 @@ public class WorldRenderer {
             instanceBuffers[f] = new VulkanBuffer.Builder()
                 .setLength(floats).setSize(4)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                 .build(allocator);
 
             Vma.vmaMapMemory(allocator.getHandle(), instanceBuffers[f].getAllocationHandle(), pps);
@@ -125,7 +126,7 @@ public class WorldRenderer {
                     shadowBuffers[f][c] = new VulkanBuffer.Builder()
                         .setLength(SHADOW_CAP * 16).setSize(4)
                         .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-                        .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                        .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                         .build(allocator);
                     Vma.vmaMapMemory(allocator.getHandle(), shadowBuffers[f][c].getAllocationHandle(), pps);
                     shadowViews[f][c] = pps.getFloatBuffer(0, SHADOW_CAP * 16);
@@ -607,14 +608,14 @@ public class WorldRenderer {
             for (int f = 0; f < shadowBuffers.length; f++) {
                 for (int c = 0; c < SHADOW_CASCADES; c++) {
                     Vma.vmaUnmapMemory(allocator.getHandle(), shadowAllocations[f][c]);
-                    shadowBuffers[f][c].destroy(allocator);
+                    shadowBuffers[f][c].close();
                 }
             }
         }
         if (instanceBuffers != null) {
             for (int f = 0; f < instanceBuffers.length; f++) {
                 Vma.vmaUnmapMemory(allocator.getHandle(), instanceAllocations[f]);
-                instanceBuffers[f].destroy(allocator);
+                instanceBuffers[f].close();
             }
         }
     }

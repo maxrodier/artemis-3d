@@ -226,11 +226,9 @@ public class GraphicsPipeline extends NativeResource {
             }
             vertexInputState.validate();
             colorBlendState.validate();
-            if(renderPass.getColorAttachmentCount() == 0) {
-                throw new IllegalStateException("Graphics pipeline currently requires at least one color attachment in subpass zero");
-            }
-            if(renderPass.getColorAttachmentCount() != colorBlendState.getAttachmentCount()) {
-                throw new IllegalStateException("Color blend attachment count must match the render-pass color attachment count");
+            int subpassColorAttachmentCount = renderPass.getColorAttachmentCount(subpass);
+            if(subpassColorAttachmentCount != colorBlendState.getAttachmentCount()) {
+                throw new IllegalStateException("Color blend attachment count must match the render-pass color attachment count for subpass " + subpass);
             }
             viewportState.validate(
                 dynamicStates.contains(VK11.VK_DYNAMIC_STATE_VIEWPORT),

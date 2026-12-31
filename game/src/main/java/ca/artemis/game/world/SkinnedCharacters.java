@@ -18,13 +18,15 @@ import ca.artemis.engine.anim.AnimationClip;
 import ca.artemis.engine.anim.PoseSampler;
 import ca.artemis.engine.render.RenderingEngine;
 import ca.artemis.engine.render.scene.RecordStats;
-import ca.artemis.engine.vulkan.api.commands.SecondaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.descriptor.DescriptorType;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 import ca.artemis.game.anim.CookedActor;
 import ca.artemis.game.anim.CookedClip;
 
@@ -116,21 +118,21 @@ public class SkinnedCharacters {
             e.vertexBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.vertexCount).setSize(48)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(e.vertexBuffer, toByteBuffer(actor.vertices));
 
             e.indexBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.indexCount).setSize(4)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(e.indexBuffer, toByteBuffer(actor.indices));
 
             e.boneBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.vertexCount).setSize(16)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(e.boneBuffer, toByteBuffer(actor.boneData));
 
@@ -140,7 +142,7 @@ public class SkinnedCharacters {
             e.instanceBuffer = new VulkanBuffer.Builder()
                 .setLength(16).setSize(4)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                 .build(allocator);
             PointerBuffer ip = MemoryUtil.memAllocPointer(1);
             Vma.vmaMapMemory(allocator.getHandle(), e.instanceBuffer.getAllocationHandle(), ip);
@@ -167,14 +169,14 @@ public class SkinnedCharacters {
             e.paletteBuffers = new VulkanBuffer[frames];
             e.paletteViews = new java.nio.FloatBuffer[frames];
             e.paletteAllocations = new long[frames];
-            e.paletteSets = new ca.artemis.engine.vulkan.api.descriptor.DescriptorSet[frames];
+            e.paletteSets = new ca.artemis.vulkan.api.descriptor.DescriptorSet[frames];
             int paletteFloats = actor.skeleton.boneCount * 16;
             PointerBuffer pps = MemoryUtil.memAllocPointer(frames);
             for (int f = 0; f < frames; f++) {
                 e.paletteBuffers[f] = new VulkanBuffer.Builder()
                     .setLength(paletteFloats).setSize(4)
                     .setBufferUsage(VK11.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
-                    .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                    .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                     .build(allocator);
                 Vma.vmaMapMemory(allocator.getHandle(), e.paletteBuffers[f].getAllocationHandle(), pps);
                 e.paletteViews[f] = pps.getFloatBuffer(0, paletteFloats);
@@ -215,19 +217,19 @@ public class SkinnedCharacters {
             VulkanBuffer vertexBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.vertexCount).setSize(48)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(vertexBuffer, toByteBuffer(actor.vertices));
             VulkanBuffer indexBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.indexCount).setSize(4)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(indexBuffer, toByteBuffer(actor.indices));
             VulkanBuffer boneBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.vertexCount).setSize(16)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(boneBuffer, toByteBuffer(actor.boneData));
 
@@ -278,7 +280,7 @@ public class SkinnedCharacters {
                 e.instanceBuffer = new VulkanBuffer.Builder()
                     .setLength(16).setSize(4)
                     .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-                    .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                    .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                     .build(allocator);
                 PointerBuffer ip = MemoryUtil.memAllocPointer(1);
                 Vma.vmaMapMemory(allocator.getHandle(), e.instanceBuffer.getAllocationHandle(), ip);
@@ -292,13 +294,13 @@ public class SkinnedCharacters {
                 e.paletteBuffers = new VulkanBuffer[frames];
                 e.paletteViews = new java.nio.FloatBuffer[frames];
                 e.paletteAllocations = new long[frames];
-                e.paletteSets = new ca.artemis.engine.vulkan.api.descriptor.DescriptorSet[frames];
+                e.paletteSets = new ca.artemis.vulkan.api.descriptor.DescriptorSet[frames];
                 PointerBuffer pps = MemoryUtil.memAllocPointer(frames);
                 for (int f = 0; f < frames; f++) {
                     e.paletteBuffers[f] = new VulkanBuffer.Builder()
                         .setLength(paletteFloats).setSize(4)
                         .setBufferUsage(VK11.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
-                        .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                        .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                         .build(allocator);
                     Vma.vmaMapMemory(allocator.getHandle(), e.paletteBuffers[f].getAllocationHandle(), pps);
                     e.paletteViews[f] = pps.getFloatBuffer(0, paletteFloats);
@@ -366,21 +368,21 @@ public class SkinnedCharacters {
             h.vertexBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.vertexCount).setSize(48)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(h.vertexBuffer, toByteBuffer(actor.vertices));
 
             h.indexBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.indexCount).setSize(4)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(h.indexBuffer, toByteBuffer(actor.indices));
 
             h.boneBuffer = new VulkanBuffer.Builder()
                 .setLength(actor.vertexCount).setSize(16)
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                 .build(allocator);
             uploader.queueUpload(h.boneBuffer, toByteBuffer(bones));
             uploader.flushUploads(); // the body's flush already ran inside loadSkinnedEntities
@@ -390,7 +392,7 @@ public class SkinnedCharacters {
             h.paletteBuffers = body0.paletteBuffers;
             h.paletteViews = body0.paletteViews;
             h.paletteAllocations = body0.paletteAllocations;
-            h.paletteSets = new ca.artemis.engine.vulkan.api.descriptor.DescriptorSet[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+            h.paletteSets = new ca.artemis.vulkan.api.descriptor.DescriptorSet[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
 
             Material headMat = Files.exists(Path.of(HEAD_TEXTURE))
                 ? textures.uploadTexturePng("__hero_head__", Path.of(HEAD_TEXTURE))
@@ -406,6 +408,42 @@ public class SkinnedCharacters {
         } catch (Exception ex) {
             System.out.println("[world] head load failed: " + ex);
             ex.printStackTrace();
+        }
+    }
+
+    /**
+     * Closes every uniquely owned GPU buffer used by skinned entities.
+     * <p>
+     * Wolves share static geometry buffers, and modular parts such as the hero head share their body's instance and
+     * palette buffers. Identity-based de-duplication therefore reflects ownership-independent object identity rather
+     * than trying to infer sharing flags from each entity.
+     */
+    public void close() {
+        java.util.IdentityHashMap<VulkanBuffer, Boolean> uniqueBuffers = new java.util.IdentityHashMap<>();
+        java.util.HashSet<Long> mappedAllocations = new java.util.HashSet<>();
+        for (SkinnedEntity entity : entities) {
+            if (entity.vertexBuffer != null) uniqueBuffers.put(entity.vertexBuffer, Boolean.TRUE);
+            if (entity.indexBuffer != null) uniqueBuffers.put(entity.indexBuffer, Boolean.TRUE);
+            if (entity.boneBuffer != null) uniqueBuffers.put(entity.boneBuffer, Boolean.TRUE);
+            if (entity.instanceBuffer != null) {
+                uniqueBuffers.put(entity.instanceBuffer, Boolean.TRUE);
+                mappedAllocations.add(entity.instanceBuffer.getAllocationHandle());
+            }
+            if (entity.paletteBuffers != null) {
+                for (VulkanBuffer paletteBuffer : entity.paletteBuffers) {
+                    if (paletteBuffer != null) {
+                        uniqueBuffers.put(paletteBuffer, Boolean.TRUE);
+                        mappedAllocations.add(paletteBuffer.getAllocationHandle());
+                    }
+                }
+            }
+        }
+        for (VulkanBuffer buffer : uniqueBuffers.keySet()) {
+            long allocation = buffer.getAllocationHandle();
+            if (mappedAllocations.contains(allocation)) {
+                org.lwjgl.util.vma.Vma.vmaUnmapMemory(allocator.getHandle(), allocation);
+            }
+            buffer.close();
         }
     }
 
@@ -430,11 +468,9 @@ public class SkinnedCharacters {
         for (SkinnedEntity e : entities) {
             if (e.paletteSets[0] != null) continue;
             for (int f = 0; f < RenderingEngine.MAX_FRAMES_IN_FLIGHT; f++) {
-                ca.artemis.engine.vulkan.api.descriptor.DescriptorSet set =
-                    new ca.artemis.engine.vulkan.api.descriptor.DescriptorSet(device, program.getSkinnedPool(), program.getSkinnedLayout());
-                set.updateDescriptorBuffer(device, e.paletteBuffers[f],
-                    (long) e.paletteBuffers[f].getLenght() * e.paletteBuffers[f].getSize(), 0,
-                    0, VK11.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                ca.artemis.vulkan.api.descriptor.DescriptorSet set =
+                    new ca.artemis.vulkan.api.descriptor.DescriptorSet(device, program.getSkinnedPool(), program.getSkinnedLayout());
+                set.updateDescriptorBuffer(e.paletteBuffers[f], (long) e.paletteBuffers[f].getLength() * e.paletteBuffers[f].getSize(), 0, 0, DescriptorType.STORAGE_BUFFER);
                 e.paletteSets[f] = set;
             }
         }

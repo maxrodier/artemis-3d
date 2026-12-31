@@ -3,7 +3,8 @@ package ca.artemis.engine;
 import ca.artemis.engine.core.Keyboard;
 import ca.artemis.engine.core.Mouse;
 import ca.artemis.engine.core.Window;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
+import ca.artemis.engine.render.debug.VkDebug;
+import ca.artemis.vulkan.api.context.VulkanContext;
 
 public class ArtemisEngine implements AutoCloseable {
     
@@ -20,14 +21,22 @@ public class ArtemisEngine implements AutoCloseable {
         this.keyboard = builder.keyboard;
         this.mouse = builder.mouse;
 
-        this.context = new VulkanContext(window);
+        this.context = VulkanContext.builder(window.getId())
+            .applicationName("Artemis 3D")
+            .engineName("Artemis 3D Engine")
+            .validationEnabled(Boolean.getBoolean("artemis.vulkan.validation"))
+            .build();
+        VkDebug.setEnabled(context.getInstance().isDebugUtilsEnabled());
     }
 
     @Override
     public void close() throws Exception {
         System.out.println("Closing Engine resources...");
-        
-        window.close();
+        try {
+            context.close();
+        } finally {
+            window.close();
+        }
     }
 
     public void update() {

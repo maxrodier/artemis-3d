@@ -11,16 +11,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import org.lwjgl.util.vma.Vma;
 import org.lwjgl.vulkan.VK11;
 
 import static ca.artemis.game.world.GpuUploader.toByteBuffer;
 
 import ca.artemis.engine.render.RenderConfig;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
 import ca.artemis.game.assets.G3Node;
 import ca.artemis.game.assets.G3Vegetation;
 import ca.artemis.game.assets.G3Vfs;
@@ -596,13 +596,13 @@ public class OriginalWorldLoader {
         gpuMesh.vertexBuffer = new VulkanBuffer.Builder()
             .setLength(4).setSize(48)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(gpuMesh.vertexBuffer, toByteBuffer(vertices));
         gpuMesh.indexBuffer = new VulkanBuffer.Builder()
             .setLength(6).setSize(4)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(gpuMesh.indexBuffer, toByteBuffer(indices));
         gpuMesh.rangeFirst = new int[] {0};
@@ -772,13 +772,13 @@ public class OriginalWorldLoader {
         gpuMesh.vertexBuffer = new VulkanBuffer.Builder()
             .setLength(vertexCount).setSize(48)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(gpuMesh.vertexBuffer, toByteBuffer(vertices));
         gpuMesh.indexBuffer = new VulkanBuffer.Builder()
             .setLength(indexCount).setSize(4)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(gpuMesh.indexBuffer, toByteBuffer(indices));
         gpuMesh.rangeFirst = rangeFirst;
@@ -823,13 +823,13 @@ public class OriginalWorldLoader {
         gpuMesh.vertexBuffer = new VulkanBuffer.Builder()
             .setLength(vertexCount).setSize(48)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(gpuMesh.vertexBuffer, toByteBuffer(vertices));
         gpuMesh.indexBuffer = new VulkanBuffer.Builder()
             .setLength(indexCount).setSize(4)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(gpuMesh.indexBuffer, toByteBuffer(mesh.indices));
         gpuMesh.rangeFirst = new int[] {0};
@@ -912,13 +912,13 @@ public class OriginalWorldLoader {
         gpuMesh.vertexBuffer = new VulkanBuffer.Builder()
             .setLength(vertexCount).setSize(48)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(gpuMesh.vertexBuffer, toByteBuffer(vertices));
         gpuMesh.indexBuffer = new VulkanBuffer.Builder()
             .setLength(indexCount).setSize(4)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
             .build(allocator);
         uploader.queueUpload(gpuMesh.indexBuffer, toByteBuffer(indices));
         gpuMesh.rangeFirst = rangeFirst;

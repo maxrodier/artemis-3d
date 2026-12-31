@@ -54,11 +54,29 @@ public class SecondaryCommandBuffer extends CommandBuffer {
      * @throws ca.artemis.vulkan.api.error.VulkanException if recording cannot begin
      */
     public void beginRecording(MemoryStack stack, int flags, RenderPass renderPass, VulkanFramebuffer framebuffer) {
+        beginRecording(stack, flags, renderPass, framebuffer, 0);
+    }
+
+    /**
+     * Begins recording with inheritance information for an explicit subpass.
+     *
+     * @param stack memory stack used for temporary begin/inheritance memory
+     * @param flags Vulkan command-buffer usage flags
+     * @param renderPass compatible render pass
+     * @param framebuffer compatible framebuffer
+     * @param subpass inherited subpass index
+     * @throws ca.artemis.vulkan.api.error.VulkanException if recording cannot begin
+     */
+    public void beginRecording(MemoryStack stack, int flags, RenderPass renderPass, VulkanFramebuffer framebuffer, int subpass) {
         validateBeginRecording();
+        if(subpass < 0 || subpass >= renderPass.getSubpassCount()) {
+            throw new IllegalArgumentException("Secondary command-buffer subpass " + subpass
+                + " is outside the render-pass subpass count " + renderPass.getSubpassCount());
+        }
         VkCommandBufferInheritanceInfo pInheritanceInfo = VkCommandBufferInheritanceInfo.calloc(stack)
             .sType(VK11.VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO)
             .renderPass(renderPass.getHandle())
-            .subpass(0)
+            .subpass(subpass)
             .framebuffer(framebuffer.getHandle());
         
         VkCommandBufferBeginInfo pBeginInfo = VkCommandBufferBeginInfo.calloc(stack)

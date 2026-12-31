@@ -18,7 +18,7 @@
 		</dependency>
 		<dependency>
 			<groupId>ca.artemis</groupId>
-			<artifactId>engine-vulkan</artifactId>
+			<artifactId>artemis-vulkan-api</artifactId>
 			<version>0.0.1-SNAPSHOT</version>
 		</dependency>
 		<dependency>

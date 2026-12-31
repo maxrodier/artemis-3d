@@ -1,6 +1,6 @@
 package ca.artemis.game.world;
 
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
 
 /** Static mesh geometry (vertex/index buffers + material ranges). */
 public class GpuMesh {

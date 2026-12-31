@@ -12,7 +12,8 @@ import org.lwjgl.vulkan.VkPipelineColorBlendStateCreateInfo;
 /**
  * Fixed-function color-blending state for graphics-pipeline creation.
  * <p>
- * The state is mutable until it is consumed by pipeline construction. At least one attachment must be configured.
+ * The state is mutable until it is consumed by pipeline construction. Zero attachments are valid for depth-only subpasses;
+ * the graphics pipeline validates the count against the selected render-pass subpass.
  */
 public class ColorBlendState {
     
@@ -49,12 +50,9 @@ public class ColorBlendState {
     /**
      * Validates the state before pipeline creation.
      *
-     * @throws IllegalStateException if no attachment or a null attachment is present
+     * @throws IllegalStateException if a null attachment is present
      */
     public void validate() {
-        if(colorBlendAttachments.isEmpty()) {
-            throw new IllegalStateException("Color blend state requires at least one attachment");
-        }
         if(colorBlendAttachments.stream().anyMatch(java.util.Objects::isNull)) {
             throw new IllegalStateException("Color blend attachments must not contain null");
         }

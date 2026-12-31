@@ -15,12 +15,13 @@ import org.lwjgl.vulkan.VkBufferCopy;
 import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkSubmitInfo;
 
-import ca.artemis.engine.vulkan.api.commands.CommandPool;
-import ca.artemis.engine.vulkan.api.commands.PrimaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.context.VulkanPhysicalDevice;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.commands.CommandPool;
+import ca.artemis.vulkan.api.commands.PrimaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.context.VulkanPhysicalDevice;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
 
 /**
  * Batched GPU upload queue: small CPU-side blobs accumulate here and copy to their
@@ -28,7 +29,7 @@ import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
  * upload command pool used by one-shot texture copies, plus the little-endian
  * cooked-format IO helpers shared by the loaders.
  */
-public class GpuUploader {
+public class GpuUploader implements AutoCloseable {
 
     /** Flush pending buffer uploads once this many bytes are queued. */
     private static final int UPLOAD_CHUNK_BYTES = 192 * 1024 * 1024;
@@ -71,7 +72,7 @@ public class GpuUploader {
         VulkanBuffer staging = new VulkanBuffer.Builder()
             .setLength(1).setSize(pendingUploadBytes)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_ONLY)
+            .setMemoryIntent(MemoryIntent.STAGING_UPLOAD)
             .build(allocator);
 
         PointerBuffer pp = MemoryUtil.memAllocPointer(1);
@@ -108,16 +109,16 @@ public class GpuUploader {
                 .pCommandBuffers(stack.callocPointer(1).put(0, cb.getHandle()));
             VK11.vkQueueSubmit(graphicsQueue, submitInfo, VK11.VK_NULL_HANDLE);
             VK11.vkQueueWaitIdle(graphicsQueue);
-            cb.destroy(device, uploadPool);
+            cb.close();
         }
 
-        staging.destroy(allocator);
+        staging.close();
         pendingUploads.clear();
         pendingUploadBytes = 0;
     }
 
-    public void destroy() {
-        uploadPool.destroy(device);
+    public void close() {
+        uploadPool.close();
     }
 
     // ---------- shared cooked-format IO helpers (little-endian, native-order copies) ----------

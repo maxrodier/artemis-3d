@@ -12,15 +12,15 @@ import org.lwjgl.vulkan.VkQueue;
 import ca.artemis.engine.render.scene.RecordStats;
 import ca.artemis.engine.render.scene.RenderTexture;
 import ca.artemis.engine.render.scene.RenderWorld;
-import ca.artemis.engine.vulkan.api.commands.SecondaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.context.VulkanPhysicalDevice;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.context.VulkanPhysicalDevice;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 
 /** RenderWorld backed directly by the original Gothic 3 archive formats. */
 public class OriginalWorld implements RenderWorld {
@@ -116,24 +116,24 @@ public class OriginalWorld implements RenderWorld {
             if (meshSet.shadowProxy != null) destroyGeometry(meshSet.shadowProxy);
         }
         for (Material material : materials) {
-            material.view.destroy(device);
-            material.image.destroy(allocator);
-            if (material.view2 != null) { material.view2.destroy(device); material.image2.destroy(allocator); }
-            if (material.view3 != null) { material.view3.destroy(device); material.image3.destroy(allocator); }
-            if (material.view4 != null) { material.view4.destroy(device); material.image4.destroy(allocator); }
+            material.view.close();
+            material.image.close();
+            if (material.view2 != null) { material.view2.close(); material.image2.close(); }
+            if (material.view3 != null) { material.view3.close(); material.image3.close(); }
+            if (material.view4 != null) { material.view4.close(); material.image4.close(); }
         }
         for (Material material : mats.extraTextures) {
-            material.view.destroy(device);
-            material.image.destroy(allocator);
+            material.view.close();
+            material.image.close();
         }
-        if (sampler != null) sampler.destroy(device);
+        if (sampler != null) sampler.close();
         renderer.close();
-        uploader.destroy();
+        uploader.close();
     }
 
     private void destroyGeometry(GpuMesh mesh) {
         if (mesh == null) return;
-        mesh.vertexBuffer.destroy(allocator);
-        mesh.indexBuffer.destroy(allocator);
+        mesh.vertexBuffer.close();
+        mesh.indexBuffer.close();
     }
 }

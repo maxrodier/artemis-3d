@@ -16,22 +16,22 @@ import org.lwjgl.vulkan.VkSubmitInfo;
 import ca.artemis.engine.render.RenderData;
 import ca.artemis.engine.render.Renderer;
 import ca.artemis.engine.render.RenderingEngine;
-import ca.artemis.engine.vulkan.api.commands.CommandPool;
-import ca.artemis.engine.vulkan.api.commands.PrimaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.debug.GpuProfiler;
-import ca.artemis.engine.vulkan.api.debug.VkDebug;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanPhysicalDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanSurface;
-import ca.artemis.engine.vulkan.api.framebuffer.FramebufferObject;
-import ca.artemis.engine.vulkan.api.framebuffer.RenderPass;
-import ca.artemis.engine.vulkan.api.framebuffer.SurfaceSupportDetails;
-import ca.artemis.engine.vulkan.api.framebuffer.Swapchain;
-import ca.artemis.engine.vulkan.api.memory.VulkanFramebuffer;
-import ca.artemis.engine.vulkan.api.synchronization.VulkanFence;
-import ca.artemis.engine.vulkan.api.synchronization.VulkanSemaphore;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.commands.CommandPool;
+import ca.artemis.vulkan.api.commands.PrimaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.engine.render.debug.GpuProfiler;
+import ca.artemis.engine.render.debug.VkDebug;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanPhysicalDevice;
+import ca.artemis.vulkan.api.context.VulkanSurface;
+import ca.artemis.vulkan.api.framebuffer.FramebufferObject;
+import ca.artemis.vulkan.api.framebuffer.RenderPass;
+import ca.artemis.vulkan.api.framebuffer.SurfaceSupportDetails;
+import ca.artemis.vulkan.api.framebuffer.Swapchain;
+import ca.artemis.vulkan.api.memory.VulkanFramebuffer;
+import ca.artemis.vulkan.api.synchronization.VulkanFence;
+import ca.artemis.vulkan.api.synchronization.VulkanSemaphore;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 
 public class SwapchainRenderer extends Renderer<SwapchainRenderData, Swapchain, SwapchainShaderProgram> {
 
@@ -56,7 +56,13 @@ public class SwapchainRenderer extends Renderer<SwapchainRenderData, Swapchain, 
         VulkanDevice device = context.getDevice();
 
         for(VulkanSemaphore imageAvailableSemaphore : imageAvailableSemaphores) {
-            imageAvailableSemaphore.destroy(device);
+            imageAvailableSemaphore.close();
+        }
+        for(PrimaryCommandBuffer commandBuffer : commandBuffers) {
+            commandBuffer.close();
+        }
+        for(CommandPool commandPool : commandPools) {
+            commandPool.close();
         }
 
         super.close();
@@ -68,7 +74,7 @@ public class SwapchainRenderer extends Renderer<SwapchainRenderData, Swapchain, 
         SurfaceSupportDetails surfaceSupportDetails = context.getSurfaceSupportDetails();
 
         return new RenderPass.Builder()
-            .addColorAttachment(new RenderPass.Attachement()
+            .addColorAttachment(new RenderPass.Attachment()
                 .setFormat(surfaceSupportDetails.getSurfaceFormat().format())
                 .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
@@ -108,7 +114,7 @@ public class SwapchainRenderer extends Renderer<SwapchainRenderData, Swapchain, 
         this.signalSemaphores = new ArrayList<>();
         this.inFlightFences = new ArrayList<>();
 
-        for(int i = 0; i < framebufferObject.getImageViews().length; i++) {
+        for(int i = 0; i < framebufferObject.getImageCount(); i++) {
             imageAvailableSemaphores.add(new VulkanSemaphore(device));
             signalSemaphores.add(new VulkanSemaphore(device));
         }
@@ -124,7 +130,7 @@ public class SwapchainRenderer extends Renderer<SwapchainRenderData, Swapchain, 
     //If the KHR is out of date, we need to recreate the swapchain
     public int acquireNextSwapchainImage(MemoryStack stack, VulkanContext context) {
         VulkanFence inFlightFence = inFlightFences.get(renderData.getFrameIndex());
-        inFlightFence.waitFor(stack, context.getDevice());
+        inFlightFence.waitIndefinitely(stack);
 
         // At this point all GPU work that used this frame slot is complete
         // (the swapchain pass is the last submission in the chain), so
@@ -139,7 +145,7 @@ public class SwapchainRenderer extends Renderer<SwapchainRenderData, Swapchain, 
         if(result != VK11.VK_SUCCESS && result != KHRSwapchain.VK_SUBOPTIMAL_KHR) {
             throw new RuntimeException("Failed to acquire swapchain image!");
         } 
-        inFlightFence.reset(stack, context.getDevice());
+        inFlightFence.reset(stack);
         renderData.setImageIndex(pImageIndex.get(0));
         
         if(result == KHRSwapchain.VK_SUBOPTIMAL_KHR) {
@@ -243,7 +249,7 @@ public class SwapchainRenderer extends Renderer<SwapchainRenderData, Swapchain, 
         
         PrimaryCommandBuffer commandBuffer = commandBuffers.get(frameIndex);
 
-        VK11.vkResetCommandBuffer(commandBuffer.getCommandBuffer(), 0);
+        commandBuffer.reset();
         commandBuffer.beginRecording(stack, 0);
         GpuProfiler profiler = GpuProfiler.instance();
         if(profiler != null) {
@@ -256,7 +262,7 @@ public class SwapchainRenderer extends Renderer<SwapchainRenderData, Swapchain, 
         commandBuffer.bindVertexBufferCmd(stack, renderData.getQuad().getVertexBuffer());
         commandBuffer.bindIndexBufferCmd(renderData.getQuad().getIndexBuffer());
         commandBuffer.bindDescriptorSetsCmd(stack, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, shaderProgram.getGraphicsPipeline().getPipelineLayout(), renderData.getDescriptorSet(frameIndex));
-        commandBuffer.drawIndexedCmd(renderData.getQuad().getIndexBuffer().getLenght(), 1);
+        commandBuffer.drawIndexedCmd(Math.toIntExact(renderData.getQuad().getIndexBuffer().getLength()), 1);
 
         commandBuffer.endRenderPassCmd();
         if(profiler != null) {

@@ -1,8 +1,8 @@
 package ca.artemis.game.world;
 
 import ca.artemis.engine.render.scene.RenderTexture;
-import ca.artemis.engine.vulkan.api.memory.VulkanImage;
-import ca.artemis.engine.vulkan.api.memory.VulkanImageView;
+import ca.artemis.vulkan.api.memory.VulkanImage;
+import ca.artemis.vulkan.api.memory.VulkanImageView;
 
 /** An uploaded texture plus the sampling-relevant material flags from the original xshmat data. */
 public class Material implements RenderTexture {

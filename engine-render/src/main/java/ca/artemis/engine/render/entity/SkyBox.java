@@ -11,16 +11,16 @@ import java.nio.file.Path;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VK11;
 
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.memory.VulkanImageView;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.memory.VulkanImageView;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
 import ca.artemis.engine.render.scene.RenderWorld;
 
 /**
  * Equirectangular HDR sky panoramas (assets/cooked/sky/*.sky, made by tools-cook SkyCook).
  * Loads the seven panoramas in the fixed order used by light.frag (bindings 8..14).
  */
-public class SkyBox {
+public class SkyBox implements AutoCloseable {
 
     /** shader binding order; must match light.frag sky0..sky7 and Environment keyframes; index 7 (overcast) is blended in by weather */
     public static final String[] NAMES = {"night", "sunrise", "mid_morning", "noon", "late_afternoon", "sunset", "dusk_1", "overcast"};
@@ -84,7 +84,7 @@ public class SkyBox {
         }
     }
 
-    public void destroy(VulkanDevice device) {
-        sampler.destroy(device);
+    public void close() {
+        sampler.close();
     }
 }

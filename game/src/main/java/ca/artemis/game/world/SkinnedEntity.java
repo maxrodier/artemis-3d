@@ -4,7 +4,7 @@ import java.nio.FloatBuffer;
 
 import ca.artemis.engine.anim.AnimationClip;
 import ca.artemis.engine.anim.PoseSampler;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
 import ca.artemis.game.anim.CookedActor;
 
 /** A skinned character: cooked actor GPU streams + per-frame bone palette SSBO + CPU pose state. */
@@ -14,7 +14,7 @@ public class SkinnedEntity {
     public VulkanBuffer[] paletteBuffers;
     public java.nio.FloatBuffer[] paletteViews;
     public long[] paletteAllocations;
-    public ca.artemis.engine.vulkan.api.descriptor.DescriptorSet[] paletteSets;
+    public ca.artemis.vulkan.api.descriptor.DescriptorSet[] paletteSets;
     public int indexCount;
     public int materialIndex;
     public PoseSampler sampler;

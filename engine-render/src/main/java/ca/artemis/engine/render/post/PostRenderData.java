@@ -6,13 +6,14 @@ import java.util.List;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK11;
 
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.framebuffer.FramebufferObject;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
-import ca.artemis.engine.vulkan.core.mesh.Quad;
-import ca.artemis.engine.vulkan.core.mesh.Vertex.VertexKind;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.descriptor.DescriptorType;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.framebuffer.FramebufferObject;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
+import ca.artemis.engine.render.vulkan.mesh.Quad;
+import ca.artemis.engine.render.vulkan.mesh.Vertex.VertexKind;
 import ca.artemis.engine.render.RenderData;
 import ca.artemis.engine.render.ArtemisRenderingEngine;
 import ca.artemis.engine.render.entity.EntityRenderer;
@@ -87,24 +88,15 @@ public class PostRenderData extends RenderData {
 
         for (int i = 0; i < ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT; i++) {
             VulkanSampler sampler = textureSamplers.get(i);
-            brightSets.get(i).updateDescriptorImageBuffer(context.getDevice(), scene.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            blurASets.get(i).updateDescriptorImageBuffer(context.getDevice(), bloomA.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            blurBSets.get(i).updateDescriptorImageBuffer(context.getDevice(), bloomB.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            downsampleSets.get(i).updateDescriptorImageBuffer(context.getDevice(), bloomA.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            blurCSets.get(i).updateDescriptorImageBuffer(context.getDevice(), bloomC.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            blurDSets.get(i).updateDescriptorImageBuffer(context.getDevice(), bloomD.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            compositeSets.get(i).updateDescriptorImageBuffer(context.getDevice(), scene.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            compositeSets.get(i).updateDescriptorImageBuffer(context.getDevice(), bloomA.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-            compositeSets.get(i).updateDescriptorImageBuffer(context.getDevice(), bloomC.getImageView(i), sampler,
-                VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 2, VK11.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+            brightSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            blurASets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomA.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            blurBSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomB.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            downsampleSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomA.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            blurCSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomC.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            blurDSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomD.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomA.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomC.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 2, DescriptorType.COMBINED_IMAGE_SAMPLER);
         }
         boundScene = scene;
         boundBloomA = bloomA;
@@ -115,8 +107,8 @@ public class PostRenderData extends RenderData {
 
     @Override
     public void update(MemoryStack stack) {
-        postRenderer.getinFlightFences().get(getFrameIndex()).waitFor(stack, context.getDevice());
-        postRenderer.getinFlightFences().get(getFrameIndex()).reset(stack, context.getDevice());
+        postRenderer.getinFlightFences().get(getFrameIndex()).waitIndefinitely(stack);
+        postRenderer.getinFlightFences().get(getFrameIndex()).reset(stack);
         refreshTargets(context);
     }
 
@@ -155,8 +147,8 @@ public class PostRenderData extends RenderData {
     @Override
     public void close() throws Exception {
         for (VulkanSampler textureSampler : textureSamplers) {
-            textureSampler.destroy(context.getDevice());
+            textureSampler.close();
         }
-        quad.destroy(context.getMemoryAllocator());
+        quad.close();
     }
 }

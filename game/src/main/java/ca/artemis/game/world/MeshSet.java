@@ -1,6 +1,6 @@
 package ca.artemis.game.world;
 
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
 
 /** A placed mesh plus its LOD1 variant and all instance transforms. */
 public class MeshSet {

@@ -16,15 +16,15 @@ import org.lwjgl.vulkan.VkQueue;
 import ca.artemis.engine.render.scene.RecordStats;
 import ca.artemis.engine.render.scene.RenderTexture;
 import ca.artemis.engine.render.scene.RenderWorld;
-import ca.artemis.engine.vulkan.api.commands.SecondaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.context.VulkanPhysicalDevice;
-import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
-import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
-import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.context.VulkanPhysicalDevice;
+import ca.artemis.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
+import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.engine.render.vulkan.ShaderProgram;
 
 /**
  * Loads the decompiled Gothic 3 high-poly world (OBJ meshes + PNG textures +
@@ -190,28 +190,32 @@ public class GpuWorld implements RenderWorld {
     public void close() throws Exception {
         for (MeshSet ms : meshSets) {
             destroyGeometry(ms.lod0);
+            if (ms.treeLevels != null) for (int level = 1; level < ms.treeLevels.length; level++) destroyGeometry(ms.treeLevels[level]);
             if (ms.lod1 != null) destroyGeometry(ms.lod1);
+            if (ms.lod2 != null) destroyGeometry(ms.lod2);
+            if (ms.shadowProxy != null) destroyGeometry(ms.shadowProxy);
         }
         for (Material m : materials) {
-            m.view.destroy(device);
-            m.image.destroy(allocator);
-            if (m.view2 != null) { m.view2.destroy(device); m.image2.destroy(allocator); }
-            if (m.view3 != null) { m.view3.destroy(device); m.image3.destroy(allocator); }
-            if (m.view4 != null) { m.view4.destroy(device); m.image4.destroy(allocator); }
+            m.view.close();
+            m.image.close();
+            if (m.view2 != null) { m.view2.close(); m.image2.close(); }
+            if (m.view3 != null) { m.view3.close(); m.image3.close(); }
+            if (m.view4 != null) { m.view4.close(); m.image4.close(); }
         }
         for (Material m : mats.extraTextures) {
-            m.view.destroy(device);
-            m.image.destroy(allocator);
+            m.view.close();
+            m.image.close();
         }
-        if (sampler != null) sampler.destroy(device);
+        if (sampler != null) sampler.close();
         renderer.close();
-        uploader.destroy();
+        characters.close();
+        uploader.close();
     }
 
     private void destroyGeometry(GpuMesh g) {
         if (g == null) return;
-        g.vertexBuffer.destroy(allocator);
-        g.indexBuffer.destroy(allocator);
+        g.vertexBuffer.close();
+        g.indexBuffer.close();
     }
 
 }

@@ -1,4 +1,4 @@
-package ca.artemis.engine.vulkan.api.debug;
+package ca.artemis.engine.render.debug;
 
 import java.nio.LongBuffer;
 import java.util.LinkedHashMap;
@@ -10,9 +10,8 @@ import org.lwjgl.vulkan.VK11;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkQueryPoolCreateInfo;
 
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanPhysicalDevice;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanPhysicalDevice;
 
 /**
  * GPU timestamp instrumentation. One query pool per frame-in-flight slot,
@@ -49,8 +48,8 @@ public class GpuProfiler implements AutoCloseable {
         this.timestampPeriodNanos = physicalDevice.getProperties().limits().timestampPeriod();
         this.supported = physicalDevice.getProperties().limits().timestampComputeAndGraphics();
 
-        this.queryPools = new long[VulkanContext.MAX_FRAMES_IN_FLIGHT];
-        this.primingSkips = new int[VulkanContext.MAX_FRAMES_IN_FLIGHT];
+        this.queryPools = new long[ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+        this.primingSkips = new int[ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT];
         java.util.Arrays.fill(primingSkips, 2);
         try(MemoryStack stack = MemoryStack.stackPush()) {
             for(int i = 0; i < queryPools.length; i++) {

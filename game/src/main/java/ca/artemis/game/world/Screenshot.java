@@ -20,13 +20,14 @@ import org.lwjgl.vulkan.VkSubmitInfo;
 
 import ca.artemis.engine.ArtemisEngine;
 import ca.artemis.engine.render.post.PostRenderer;
-import ca.artemis.engine.vulkan.api.commands.CommandPool;
-import ca.artemis.engine.vulkan.api.commands.PrimaryCommandBuffer;
-import ca.artemis.engine.vulkan.api.context.VulkanContext;
-import ca.artemis.engine.vulkan.api.context.VulkanDevice;
-import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
-import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
-import ca.artemis.engine.vulkan.api.memory.VulkanImage;
+import ca.artemis.vulkan.api.commands.CommandPool;
+import ca.artemis.vulkan.api.commands.PrimaryCommandBuffer;
+import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanDevice;
+import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanImage;
 import ca.artemis.engine.render.ArtemisRenderingEngine;
 
 /**
@@ -58,7 +59,7 @@ public class Screenshot {
         VulkanBuffer staging = new VulkanBuffer.Builder()
             .setLength(1).setSize(bytes)
             .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_TO_CPU)
+            .setMemoryIntent(MemoryIntent.HOST_READBACK)
             .build(allocator);
 
         int queueFamily = context.getPhysicalDevice().getQueueFamilies().get(0).getIndex();
@@ -95,7 +96,7 @@ public class Screenshot {
                 .pCommandBuffers(stack.callocPointer(1).put(0, cb.getHandle()));
             VK11.vkQueueSubmit(device.getGraphicsQueue(), submitInfo, VK11.VK_NULL_HANDLE);
             VK11.vkQueueWaitIdle(device.getGraphicsQueue());
-            cb.destroy(device, pool);
+            cb.close();
         }
 
         PointerBuffer pp = MemoryUtil.memAllocPointer(1);
@@ -145,8 +146,8 @@ public class Screenshot {
         }
         MemoryUtil.memFree(pp);
 
-        staging.destroy(allocator);
-        pool.destroy(device);
+        staging.close();
+        pool.close();
 
         ImageIO.write(out, "png", Path.of(path).toFile());
     }
