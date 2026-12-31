@@ -5,7 +5,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<parent>
 		<groupId>ca.artemis</groupId>
-		<artifactId>artemis-parent</artifactId>
+		<artifactId>artemis-3d</artifactId>
 		<version>0.0.1-SNAPSHOT</version>
 	</parent>
 	<artifactId>game</artifactId>

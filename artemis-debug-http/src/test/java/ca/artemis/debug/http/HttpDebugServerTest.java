@@ -1,0 +1,194 @@
+package ca.artemis.debug.http;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import ca.artemis.debug.DebugCommand;
+import ca.artemis.debug.DebugCommandCenter;
+import ca.artemis.debug.DebugControlContext;
+import ca.artemis.debug.DebugRenderStats;
+import ca.artemis.debug.DebugRequestSnapshot;
+import ca.artemis.debug.DebugResourceInfo;
+
+class HttpDebugServerTest {
+
+    private static final String TOKEN = "test-token";
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private FakeDebugControlContext context;
+    private HttpDebugServer server;
+    private HttpClient client;
+    private String baseUri;
+
+    @BeforeEach
+    void startServer() throws IOException {
+        context = new FakeDebugControlContext();
+        server = new HttpDebugServer(context, 0, TOKEN);
+        server.start();
+        client = HttpClient.newHttpClient();
+        baseUri = "http://127.0.0.1:" + server.getPort() + HttpDebugServer.API_ROOT;
+    }
+
+    @AfterEach
+    void stopServer() {
+        server.close();
+    }
+
+    @Test
+    void rejectsRequestsWithoutToken() throws Exception {
+        HttpResponse<String> response = send(request("/resources").build());
+
+        assertEquals(401, response.statusCode());
+        assertTrue(response.body().contains("unauthorized"));
+    }
+
+    @Test
+    void returnsRegisteredResources() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/resources")).build());
+
+        assertEquals(200, response.statusCode());
+        JsonNode resources = objectMapper.readTree(response.body()).get("resources");
+        assertEquals("swapchain.framebuffer", resources.get(0).get("name").asText());
+        assertEquals("framebuffer", resources.get(0).get("kind").asText());
+        assertEquals("sprite.vertex[0]", resources.get(1).get("name").asText());
+        assertEquals(0, resources.get(1).get("frameInFlightIndex").asInt());
+    }
+
+    @Test
+    void framebufferCaptureReturnsAcceptedRequestThatCanBePolled() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/framebuffer/capture").POST(HttpRequest.BodyPublishers.noBody())).build());
+
+        assertEquals(202, response.statusCode());
+        JsonNode created = objectMapper.readTree(response.body());
+        assertEquals("pending", created.get("status").asText());
+        assertEquals("capture-framebuffer", created.get("type").asText());
+
+        String id = created.get("id").asText();
+        HttpResponse<String> pendingResponse = send(authorized(request("/requests/" + id)).build());
+        assertEquals(200, pendingResponse.statusCode());
+        assertEquals("pending", objectMapper.readTree(pendingResponse.body()).get("status").asText());
+
+        DebugCommandCenter.PendingCommand pending = context.commandCenter.poll().orElseThrow();
+        pending.complete(List.of("/tmp/frame.png"));
+
+        HttpResponse<String> completedResponse = send(authorized(request("/requests/" + id)).build());
+        JsonNode completed = objectMapper.readTree(completedResponse.body());
+        assertEquals("completed", completed.get("status").asText());
+        assertEquals("/tmp/frame.png", completed.get("outputFiles").get(0).asText());
+    }
+
+    @Test
+    void bufferDumpUsesDecodedResourceNameAndOutputQuery() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/buffers/sprite.vertex%5B0%5D/dump?output=vertices.bin")
+            .POST(HttpRequest.BodyPublishers.noBody())).build());
+
+        assertEquals(202, response.statusCode());
+        JsonNode body = objectMapper.readTree(response.body());
+        assertEquals("sprite.vertex[0]", body.get("resource").asText());
+        DebugCommandCenter.PendingCommand pending = context.commandCenter.poll().orElseThrow();
+        assertEquals(Optional.of("vertices.bin"), pending.command().outputName());
+    }
+
+    @Test
+    void unknownBufferReturnsNotFound() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/buffers/missing.buffer/dump")
+            .POST(HttpRequest.BodyPublishers.noBody())).build());
+
+        assertEquals(404, response.statusCode());
+    }
+
+    @Test
+    void invalidOutputNameIsRejectedBeforeSubmission() throws Exception {
+        int initialRequestCount = context.submittedCount;
+        HttpResponse<String> response = send(authorized(request("/framebuffer/capture?output=../frame.png")
+            .POST(HttpRequest.BodyPublishers.noBody())).build());
+
+        assertEquals(400, response.statusCode());
+        assertEquals(initialRequestCount, context.submittedCount);
+    }
+
+    @Test
+    void duplicateOutputParametersAreRejected() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/framebuffer/capture?output=a.png&output=b.png")
+            .POST(HttpRequest.BodyPublishers.noBody())).build());
+
+        assertEquals(400, response.statusCode());
+    }
+
+    @Test
+    void returnsRendererStats() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/stats")).build());
+
+        assertEquals(200, response.statusCode());
+        JsonNode stats = objectMapper.readTree(response.body());
+        assertEquals(12, stats.get("renderedFrames").asLong());
+        assertEquals(800, stats.get("width").asInt());
+        assertEquals(false, stats.get("renderingSuspended").asBoolean());
+    }
+
+    @Test
+    void unknownEndpointsReturnNotFound() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/missing")).build());
+
+        assertEquals(404, response.statusCode());
+    }
+
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create(baseUri + path));
+    }
+
+    private static HttpRequest.Builder authorized(HttpRequest.Builder builder) {
+        return builder.header(HttpDebugServer.TOKEN_HEADER, TOKEN);
+    }
+
+    private HttpResponse<String> send(HttpRequest request) throws Exception {
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static final class FakeDebugControlContext implements DebugControlContext {
+
+        private final DebugCommandCenter commandCenter = new DebugCommandCenter();
+        private final List<DebugResourceInfo> resources = List.of(
+            DebugResourceInfo.framebuffer("swapchain.framebuffer"),
+            new DebugResourceInfo("sprite.vertex[0]", DebugResourceInfo.Kind.BUFFER, 128, 32, OptionalInt.of(0), true)
+        );
+        private int submittedCount;
+
+        @Override
+        public DebugRequestSnapshot submit(DebugCommand command) {
+            submittedCount++;
+            return commandCenter.submit(command);
+        }
+
+        @Override
+        public Optional<DebugRequestSnapshot> getRequest(String id) {
+            return commandCenter.getRequest(id);
+        }
+
+        @Override
+        public List<DebugResourceInfo> listResources() {
+            return resources;
+        }
+
+        @Override
+        public DebugRenderStats getRenderStats() {
+            return new DebugRenderStats(12, 12, 12, 0, 1, 800, 600, false);
+        }
+    }
+}

@@ -430,7 +430,7 @@ public class CookMain {
                     src.put(m.indices, r.firstIndex, r.indexCount).flip();
                     long target = Math.max(12, (long) (r.indexCount * ratio) / 3 * 3);
                     long n = r.indexCount < 36 ? r.indexCount
-                        : sloppy ? org.lwjgl.util.meshoptimizer.MeshOptimizer.meshopt_simplifySloppy(dst, src, pos, vc, 48, target, error, null)
+                        : sloppy ? org.lwjgl.util.meshoptimizer.MeshOptimizer.meshopt_simplifySloppy(dst, src, pos, vc, 48, null, target, error, null)
                         : org.lwjgl.util.meshoptimizer.MeshOptimizer.meshopt_simplify(dst, src, pos, vc, 48, target, error, 0, null);
                     int[] out = new int[(int) n];
                     if (r.indexCount < 36) src.get(out, 0, (int) n); else dst.get(out, 0, (int) n);

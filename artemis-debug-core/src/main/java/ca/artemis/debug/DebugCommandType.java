@@ -1,0 +1,7 @@
+package ca.artemis.debug;
+
+public enum DebugCommandType {
+    CAPTURE_FRAMEBUFFER,
+    DUMP_BUFFER,
+    DUMP_ALL_BUFFERS
+}
