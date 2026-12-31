@@ -676,10 +676,12 @@ public class EntityRenderData extends RenderData {
             System.out.printf("[draws] geometry draws=%.0f instances=%.0f tris=%.2fM alpha/blend-tris=%.2fM; forward draws=%.0f instances=%.0f tris=%.2fM%n",
                 opaqueStats.draws / frames, opaqueStats.instances / frames, opaqueStats.tris / frames / 1e6, opaqueStats.alphaTris / frames / 1e6,
                 forwardStats.draws / frames, forwardStats.instances / frames, forwardStats.tris / frames / 1e6);
-            System.out.printf("[lod] lod0 d/i/t=%.0f/%.0f/%.2fM lod1=%.0f/%.0f/%.2fM impostor=%.0f/%.0f/%.2fM%n",
+            System.out.printf("[lod] L0 d/i/t=%.0f/%.0f/%.2fM L1=%.0f/%.0f/%.2fM L2=%.0f/%.0f/%.2fM L3=%.0f/%.0f/%.2fM L4=%.0f/%.0f/%.2fM%n",
                 opaqueStats.lodDraws[0] / frames, opaqueStats.lodInstances[0] / frames, opaqueStats.lodTris[0] / frames / 1e6,
                 opaqueStats.lodDraws[1] / frames, opaqueStats.lodInstances[1] / frames, opaqueStats.lodTris[1] / frames / 1e6,
-                opaqueStats.lodDraws[2] / frames, opaqueStats.lodInstances[2] / frames, opaqueStats.lodTris[2] / frames / 1e6);
+                opaqueStats.lodDraws[2] / frames, opaqueStats.lodInstances[2] / frames, opaqueStats.lodTris[2] / frames / 1e6,
+                opaqueStats.lodDraws[3] / frames, opaqueStats.lodInstances[3] / frames, opaqueStats.lodTris[3] / frames / 1e6,
+                opaqueStats.lodDraws[4] / frames, opaqueStats.lodInstances[4] / frames, opaqueStats.lodTris[4] / frames / 1e6);
             System.out.printf("[tree-lod] L0=%.0f/%.0f/%.2fM L1=%.0f/%.0f/%.2fM L2=%.0f/%.0f/%.2fM L3=%.0f/%.0f/%.2fM card=%.0f/%.0f/%.2fM%n",
                 opaqueStats.treeDraws[0] / frames, opaqueStats.treeInstances[0] / frames, opaqueStats.treeTris[0] / frames / 1e6,
                 opaqueStats.treeDraws[1] / frames, opaqueStats.treeInstances[1] / frames, opaqueStats.treeTris[1] / frames / 1e6,

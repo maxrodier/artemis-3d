@@ -47,12 +47,17 @@ public class WorldTextures {
      * A8R8G8B8 variant maps to B8G8R8A8 because D3D stores little-endian BGRA bytes. Diffuse ximg data is exposed through sRGB views, matching Adanos's scene-linear material pipeline.
      */
     public Material uploadTextureXimg(String name, Ximg ximg) throws IOException {
+        return uploadTextureXimg(name, ximg, true);
+    }
+
+    /** Uploads an ximg with explicit colour-space treatment; normal maps must be linear. */
+    public Material uploadTextureXimg(String name, Ximg ximg, boolean srgb) throws IOException {
         int vkFormat;
         switch (ximg.format()) {
-            case DXT1: vkFormat = VK11.VK_FORMAT_BC1_RGBA_SRGB_BLOCK; break;
-            case DXT3: vkFormat = VK11.VK_FORMAT_BC2_SRGB_BLOCK; break;
-            case DXT5: vkFormat = VK11.VK_FORMAT_BC3_SRGB_BLOCK; break;
-            case A8R8G8B8: vkFormat = VK11.VK_FORMAT_B8G8R8A8_SRGB; break;
+            case DXT1: vkFormat = srgb ? VK11.VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK11.VK_FORMAT_BC1_RGBA_UNORM_BLOCK; break;
+            case DXT3: vkFormat = srgb ? VK11.VK_FORMAT_BC2_SRGB_BLOCK : VK11.VK_FORMAT_BC2_UNORM_BLOCK; break;
+            case DXT5: vkFormat = srgb ? VK11.VK_FORMAT_BC3_SRGB_BLOCK : VK11.VK_FORMAT_BC3_UNORM_BLOCK; break;
+            case A8R8G8B8: vkFormat = srgb ? VK11.VK_FORMAT_B8G8R8A8_SRGB : VK11.VK_FORMAT_B8G8R8A8_UNORM; break;
             default: throw new IOException("unsupported ximg format " + ximg.format());
         }
         int mipLevels = ximg.mipCount();

@@ -112,6 +112,7 @@ public class OriginalWorld implements RenderWorld {
         for (MeshSet meshSet : meshSets) {
             destroyGeometry(meshSet.lod0);
             if (meshSet.treeLevels != null) for (int l = 1; l < meshSet.treeLevels.length; l++) destroyGeometry(meshSet.treeLevels[l]);
+            if (meshSet.meshLevels != null) for (int l = 1; l < meshSet.meshLevels.length; l++) destroyGeometry(meshSet.meshLevels[l]);
             if (meshSet.lod1 != null) destroyGeometry(meshSet.lod1);
             if (meshSet.lod2 != null) destroyGeometry(meshSet.lod2);
             if (meshSet.shadowProxy != null) destroyGeometry(meshSet.shadowProxy);

@@ -65,6 +65,7 @@ public class EntityShaderProgram extends ShaderProgram {
     // blend pass pipeline: identical except depth writes OFF, so translucent surfaces
     // (cobwebs, flags, hair) never cull geometry drawn after them
     private GraphicsPipeline blendPipeline;
+    private GraphicsPipeline additivePipeline;
 
     // deferred mode only: lighting resolve pipeline (subpass 1) with its own descriptor layout + pool
     private GraphicsPipeline lightPipeline;
@@ -90,10 +91,15 @@ public class EntityShaderProgram extends ShaderProgram {
         return blendPipeline;
     }
 
+    public GraphicsPipeline getAdditivePipeline() {
+        return additivePipeline;
+    }
+
     @Override
     public void close() throws Exception {
         VulkanDevice device = context.getDevice();
         if (blendPipeline != null) blendPipeline.close();
+        if (additivePipeline != null) additivePipeline.close();
         if (lightPipeline != null) lightPipeline.close();
         if (particlePipeline != null) particlePipeline.close();
         if (skinnedPipeline != null) skinnedPipeline.close();
@@ -108,6 +114,7 @@ public class EntityShaderProgram extends ShaderProgram {
     protected GraphicsPipeline createGraphicsPipeline(VulkanDevice device, RenderPass renderPass) {
         if (RenderConfig.DEFERRED) return createDeferredPipelines(device, renderPass);
         this.blendPipeline = buildPipeline(device, renderPass, false);
+        this.additivePipeline = buildPipeline(device, renderPass, false, true);
         this.skinnedPipeline = buildSkinnedPipeline(device, renderPass);
         return buildPipeline(device, renderPass, true);
     }
@@ -156,6 +163,7 @@ public class EntityShaderProgram extends ShaderProgram {
         }
         if (lightPipeline != null) lightPipeline.close();
         if (blendPipeline != null) blendPipeline.close();
+        if (additivePipeline != null) additivePipeline.close();
 
         ViewportState vp = new ViewportState()
             .addViewport(new ViewportState.Viewport(0, 0, w, h, 0.0f, 1.0f))
@@ -196,6 +204,7 @@ public class EntityShaderProgram extends ShaderProgram {
             .build(device);
 
         blendPipeline = buildPipelineForSubpass(device, renderPass, 2, false, true);
+        additivePipeline = buildPipelineForSubpass(device, renderPass, 2, false, true, true);
         if (skinnedPipeline != null) skinnedPipeline.close();
         this.skinnedPipeline = buildSkinnedPipeline(device, renderPass);
         return buildPipelineForSubpass(device, renderPass, 0, true, false);
@@ -203,10 +212,17 @@ public class EntityShaderProgram extends ShaderProgram {
 
     /** world pipeline for a given subpass: gbuffer (3 MRT, no blend) or forward (1 colour, blend, depth read-only). */
     private GraphicsPipeline buildPipelineForSubpass(VulkanDevice device, RenderPass renderPass, int subpass, boolean depthWrite, boolean forward) {
+        return buildPipelineForSubpass(device, renderPass, subpass, depthWrite, forward, false);
+    }
+
+    private GraphicsPipeline buildPipelineForSubpass(VulkanDevice device, RenderPass renderPass, int subpass, boolean depthWrite, boolean forward, boolean additive) {
         SurfaceSupportDetails surface = context.getSurfaceSupportDetails();
         ColorBlendState blend = new ColorBlendState();
         if (forward) {
-            blend.addColorBlendAttachment(new ColorBlendState.ColorBlendAttachment(true, VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT));
+            int mask = VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT;
+            blend.addColorBlendAttachment(additive
+                ? new ColorBlendState.ColorBlendAttachment(true, mask, VK11.VK_BLEND_FACTOR_SRC_ALPHA, VK11.VK_BLEND_FACTOR_ONE)
+                : new ColorBlendState.ColorBlendAttachment(true, mask));
         } else {
             blend.addColorBlendAttachment(noBlend()).addColorBlendAttachment(noBlend()).addColorBlendAttachment(noBlend());
         }
@@ -306,7 +322,12 @@ public class EntityShaderProgram extends ShaderProgram {
     }
 
     private GraphicsPipeline buildPipeline(VulkanDevice device, RenderPass renderPass, boolean depthWrite) {
+        return buildPipeline(device, renderPass, depthWrite, false);
+    }
+
+    private GraphicsPipeline buildPipeline(VulkanDevice device, RenderPass renderPass, boolean depthWrite, boolean additive) {
         SurfaceSupportDetails surfaceSupportDetails = context.getSurfaceSupportDetails();
+        int colourMask = VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT;
 
         return new GraphicsPipeline.Builder()
             .addShaderModule(createShaderModule(device, "shaders/world.vert", ShaderStageKind.VERTEX_SHADER))
@@ -336,7 +357,9 @@ public class EntityShaderProgram extends ShaderProgram {
                 .setDepthWriteEnable(depthWrite)
                 .setDepthCompareOp(VK11.VK_COMPARE_OP_LESS))
             .setColorBlendState(new ColorBlendState()
-                .addColorBlendAttachment(new ColorBlendState.ColorBlendAttachment(true, VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT)))
+                .addColorBlendAttachment(additive
+                    ? new ColorBlendState.ColorBlendAttachment(true, colourMask, VK11.VK_BLEND_FACTOR_SRC_ALPHA, VK11.VK_BLEND_FACTOR_ONE)
+                    : new ColorBlendState.ColorBlendAttachment(true, colourMask)))
             .setPushConstantRange(new PushConstantRange[]{
                 new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36)})
             .addDynamicState(VK11.VK_DYNAMIC_STATE_DEPTH_BIAS)

@@ -21,12 +21,17 @@ public final class Xlmsh {
     private final String className;
     private final int classVersion;
     private final List<String> lodResources;
+    private final float lodScale;
+    private final float[] boundingBox;
     private final int endOffset;
 
-    private Xlmsh(String className, int classVersion, List<String> lodResources, int endOffset) {
+    private Xlmsh(String className, int classVersion, List<String> lodResources,
+            float lodScale, float[] boundingBox, int endOffset) {
         this.className = className;
         this.classVersion = classVersion;
         this.lodResources = Collections.unmodifiableList(lodResources);
+        this.lodScale = lodScale;
+        this.boundingBox = boundingBox == null ? null : boundingBox.clone();
         this.endOffset = endOffset;
     }
 
@@ -53,13 +58,22 @@ public final class Xlmsh {
         reader.skip(2); // property class version
         int propertyCount = reader.s32();
         if (propertyCount < 0 || propertyCount > 256) throw new IOException("invalid xlmsh property count " + propertyCount);
+        float lodScale = 1f;
+        float[] boundingBox = null;
         for (int i = 0; i < propertyCount; i++) {
-            reader.entry();
-            reader.entry();
+            String propertyName = reader.entry();
+            reader.entry(); // property type name; the payload sizes below are self-describing
             reader.skip(2);
             int size = reader.s32();
             if (size < 0) throw new IOException("negative xlmsh property payload size");
-            reader.skip(size);
+            byte[] payload = reader.bytes(size);
+            if ("LoDScale".equals(propertyName) && payload.length == 4) {
+                lodScale = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getFloat();
+            } else if ("BoundingBox".equals(propertyName) && payload.length == 24) {
+                ByteBuffer box = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
+                boundingBox = new float[6];
+                for (int component = 0; component < 6; component++) boundingBox[component] = box.getFloat();
+            }
         }
 
         int classVersion = reader.u16();
@@ -69,7 +83,7 @@ public final class Xlmsh {
         if (count < 0 || count > 32) throw new IOException("invalid xlmsh lod count " + count);
         List<String> resources = new ArrayList<>(count);
         for (int i = 0; i < count; i++) resources.add(reader.entry());
-        return new Xlmsh(className, classVersion, resources, reader.position());
+        return new Xlmsh(className, classVersion, resources, lodScale, boundingBox, reader.position());
     }
 
     private static List<String> readStringtable(byte[] bytes, int offset) throws IOException {
@@ -92,6 +106,10 @@ public final class Xlmsh {
     public int classVersion() { return classVersion; }
     public List<String> lodResources() { return lodResources; }
     public String lod0Resource() { return lodResources.isEmpty() ? null : lodResources.get(0); }
+    /** Entity-authored LOD scale factor; 1 when the descriptor does not override it. */
+    public float lodScale() { return lodScale; }
+    /** Local aggregate bounds in Gothic centimetres: min xyz then max xyz, or null when absent. */
+    public float[] boundingBox() { return boundingBox == null ? null : boundingBox.clone(); }
     public int endOffset() { return endOffset; }
 
     private static final class Reader {
@@ -120,6 +138,13 @@ public final class Xlmsh {
         private void skip(int count) throws IOException {
             if (count < 0 || buffer.remaining() < count) throw new IOException("truncated xlmsh while skipping " + count + " bytes");
             buffer.position(buffer.position() + count);
+        }
+
+        private byte[] bytes(int count) throws IOException {
+            if (count < 0 || buffer.remaining() < count) throw new IOException("truncated xlmsh while reading " + count + " bytes");
+            byte[] out = new byte[count];
+            buffer.get(out);
+            return out;
         }
 
         private int u16() throws IOException {

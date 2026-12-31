@@ -89,5 +89,12 @@ public class ColorBlendState {
             this.blendEnable = blendEnable;
             this.colorWriteMask = colorWriteMask;
         }
+
+        /** Colour blend with explicit source/destination colour factors and the conventional alpha-write factors. */
+        public ColorBlendAttachment(boolean blendEnable, int colorWriteMask, int srcColorBlendFactor, int dstColorBlendFactor) {
+            this(blendEnable, colorWriteMask);
+            this.srcColorBlendFactor = srcColorBlendFactor;
+            this.dstColorBlendFactor = dstColorBlendFactor;
+        }
     }
 }

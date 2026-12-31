@@ -23,6 +23,8 @@ public class Material implements RenderTexture {
     public int graphMode;
     public float maskRef;
     public boolean blend;
+    /** Original blend mode 7 (brighten): forward additive rather than conventional alpha. */
+    public boolean additive;
 
     @Override
     public VulkanImageView getView() {

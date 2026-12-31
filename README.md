@@ -117,6 +117,24 @@ The original-world loader currently loads a configurable region rather than stre
 
 Coordinates are original Gothic 3 centimetre units.
 
+
+## Oracle comparison tooling
+
+`tools/oracle_capture.sh` captures an Adanos `g3-camera-route-v1` file with matching frozen-time/origin/FOV defaults:
+
+```bash
+mvn package
+tools/oracle_capture.sh /path/to/camera-route.txt /tmp/artemis-route 1440 900
+```
+
+`tools/compare_captures.py` compares equal-sized display-encoded PNGs and writes side-by-side/difference images:
+
+```bash
+python3 tools/compare_captures.py reference.png /tmp/artemis-route/route-0.png /tmp/comparison
+```
+
+Do not commit reference captures or proprietary frame content. These comparisons are local validation artifacts only. The screenshots remain approximations: global illumination, original cloud weather placement, water reflection/refraction, normal/specular shading, and exact post-processing are not yet oracle-exact.
+
 ## HTTP debug control plane
 
 The default development game assembly includes the optional loopback HTTP debug service through Maven's active-by-default `dev-debug` profile. It binds only to `127.0.0.1`, requires a random per-process token, and writes output only beneath a configured capture directory.
@@ -190,10 +208,12 @@ curl -X POST \
 
 - `G3Vfs`/`G3Pak` read the original `.pak` archives and apply patch-archive override ordering.
 - `.node` files supply entity placements, vegetation, tree placements, and static point-light properties.
-- `.xlmsh` descriptors select `.xcmsh` geometry; `.xshmat` materials reference `.ximg` textures.
-- Original compressed `.ximg` mip payloads are uploaded directly as matching Vulkan BC formats without PNG or BC7 transcoding.
+- `.xlmsh` descriptors provide ordered `.xcmsh` LOD chains, aggregate selection bounds, and `LoDScale`; runtime selection uses projected sphere area with hysteresis and short crossfades. `.xshmat` materials reference `.ximg` textures.
+- Original compressed `.ximg` mip payloads are uploaded directly as matching Vulkan BC formats without PNG or BC7 transcoding. Diffuse data uses sRGB views; water bump textures use linear views and the original DXT5nm convention (x in alpha, y in green).
 - `.spt` SpeedTree definitions are read from `Speedtrees.pak` and generated at runtime.
 - Static point lights are decoded directly from original entity properties; no `lights.clit` or other cooked auxiliary file is used.
+- Original blend modes are explicit: masked foliage uses alpha tests, conventional translucent materials use a depth-read-only forward pipeline, blend mode 7 uses additive brighten blending, and blend mode 8 is treated as occlusion-only/invisible geometry.
+- Water uses original static/flowing bump textures, scrolling world-planar UVs, fresnel, sun glints, authored diffuse/specular constants, and view-dependent opacity. True original reflection/refraction render targets, depth absorption, foam, and flow-direction control are not implemented yet.
 - Runtime shader compilation uses shaderc through `artemis-vulkan-api`; quoted GLSL `#include` directives are resolved recursively from classpath shader resources.
 - The entity pass is a multi-subpass deferred pipeline with geometry, lighting, forward, cascaded shadows, atmosphere LUTs, and local lights.
 - Parallel secondary geometry recording uses one pinned single-thread executor per worker because command pools are thread-confined.

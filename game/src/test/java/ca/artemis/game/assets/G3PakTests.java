@@ -168,6 +168,11 @@ public class G3PakTests {
                 lod.lod0Resource());
             check("xlmsh lod1 resource", "G3_Myrtana_Ardea_House_2_Story_01_LOD1.xcmsh".equals(lod.lodResources().get(1)),
                 lod.lodResources().get(1));
+            check("xlmsh lod scale", Math.abs(lod.lodScale() - 1f) < 0.0001f, "scale " + lod.lodScale());
+            float[] lodBox = lod.boundingBox();
+            check("xlmsh bounding box", lodBox != null && Math.abs(lodBox[0] + 718.7734f) < 0.01f
+                && Math.abs(lodBox[3] - 839.9609f) < 0.01f && Math.abs(lodBox[5] - 1207.4033f) < 0.01f,
+                lodBox == null ? "missing" : lodBox[0] + " " + lodBox[3] + " " + lodBox[5]);
         }
 
         try (G3Vfs meshPatches = G3Vfs.open(data, java.util.List.of("_compiledMesh"))) {
@@ -311,6 +316,21 @@ public class G3PakTests {
             check("city terrain diffuse graph is detail blend", cityGraph.supported && cityGraph.vertexAlphaBlend
                 && cityGraph.first.detailTexture != null && cityGraph.second.detailTexture != null,
                 "supported " + cityGraph.supported + " blend " + cityGraph.vertexAlphaBlend);
+
+            Xshmat river = Xshmat.parse(materials.read("G3_Myrtana_Water_River_01_A.xshmat"));
+            check("river water shader class", "eCShaderWater".equals(river.shaderClass()), river.shaderClass());
+            check("river water translucent blend", river.blendMode() == 2, "blend " + river.blendMode());
+            check("river water bump textures", "G3_Special_Water_01_Normal_01.tga".equals(river.textureByRole().get("staticBump"))
+                && "G3_Special_Water_01_Normal_01.tga".equals(river.textureByRole().get("flowingBump")),
+                river.textureByRole().get("staticBump") + " / " + river.textureByRole().get("flowingBump"));
+
+            Xshmat falls = Xshmat.parse(materials.read("G3_Myrtana_Water_Falls_01_A.xshmat"));
+            check("waterfall brighten blend", falls.blendMode() == 7, "blend " + falls.blendMode());
+            check("waterfall opacity texture", "G3_Special_Waterfall_01_Diffuse_01.tga".equals(falls.textureByRole().get("opacity")),
+                falls.textureByRole().get("opacity"));
+
+            Xshmat eyes = Xshmat.parse(materials.read("DiegoEyes.xshmat"));
+            check("diego eyes occlusion blend", eyes.blendMode() == 8, "blend " + eyes.blendMode());
 
             Xshmat direct = Xshmat.parse(materials.read("G3_Objects_Desert_Stuff_V_07_A.xshmat"));
             check("direct xshmat diffuse texture", "G3_Objects_Desert_Stuff_V_07_Diffuse_01.tga".equals(direct.diffuseTexture()),

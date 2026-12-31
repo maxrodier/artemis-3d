@@ -230,12 +230,24 @@ const float CLOUD_BASE = 1100.0, CLOUD_TOP = 1900.0;
 float cloudShape(vec3 p, float coverage, bool detail) {
     float h = clamp((p.z - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE), 0.0, 1.0);
     float profile = smoothstep(0.0, 0.10, h) * (1.0 - smoothstep(0.40, 1.0, h));
-    vec2 q = p.xy * 0.00075;
-    float base = vnoise(vec3(q, 1.7)) * 0.55 + vnoise(vec3(q * 2.3 + 5.1, 3.3)) * 0.30 + vnoise(vec3(q * 5.1 - 2.7, 7.7)) * 0.15;
-    float d = clamp((base - coverage) * 4.0, 0.0, 1.0) * profile;
+
+    // Adanos' clouds use a true 3D Perlin-Worley shape texture. The previous
+    // horizontal-only field extruded every cloud vertically, which read as
+    // blue/white stripes from below. This is a lighter analytic approximation:
+    // patchy kilometre-scale weather, fully 3D billows, then high-frequency
+    // erosion at the edge. The vertical scale is intentionally finer than the
+    // horizontal scale so tops and bottoms are rounded instead of cylindrical.
+    float weather = fbm(vec3(p.xy * 0.00022, 0.37));
+    float localCoverage = coverage - (weather - 0.5) * 0.28;
+    vec3 shapeAt = vec3(p.xy * 0.00135, p.z * 0.0032);
+    float large = fbm(vec3(p.xy * 0.00048, p.z * 0.0011) + vec3(11.3, 4.7, 2.1));
+    float billow = fbm(shapeAt + vec3(1.7, 5.1, 8.3));
+    float base = large * 0.46 + billow * 0.54;
+    float d = clamp((base - localCoverage) * 4.2, 0.0, 1.0) * profile;
     if (detail && d > 0.0) {
-        float e = vnoise(p * 0.0042 + vec3(0.0, 0.0, 9.1)) * 0.65 + vnoise(p * 0.0105) * 0.35;
-        d = clamp(d - (1.0 - d) * 0.55 * (1.0 - e) - 0.04, 0.0, 1.0);
+        float e = vnoise(p * 0.0065 + vec3(0.0, 0.0, 9.1)) * 0.68 + vnoise(p * 0.0160) * 0.32;
+        d = clamp(d - (1.0 - d) * 0.50 * (1.0 - e) - 0.025, 0.0, 1.0);
+        d = smoothstep(0.08, 0.42, d);
     }
     return d;
 }
@@ -247,13 +259,13 @@ vec4 cumulusClouds(vec3 dir) {
     if (t1 <= t0) return vec4(0.0, 0.0, 0.0, 1.0);
     const int STEPS = 14;
     float dt = (t1 - t0) / float(STEPS);
-    float coverage = 0.50 - 0.22 * clamp(ubo.env[5].x, 0.0, 1.0);
+    float coverage = 0.52 - 0.22 * clamp(ubo.env[5].x, 0.0, 1.0);
     vec2 wind = vec2(9.0, 3.0) * ubo.camPos.w;
     vec3 sunDir = normalize(ubo.env[7].xyz);
     vec3 sunL = skyState.v[0].rgb, ambUp = skyState.v[1].rgb;
     float mu = dot(dir, sunDir);
     float phase = mix(1.0, 1.0 + 2.2 * pow(max(mu, 0.0), 6.0), 0.5);    // silver lining towards the sun
-    float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    float jitter = 0.5; // no temporal accumulation yet: centred samples avoid pixel shimmer/grain
     float T = 1.0;
     vec3 L = vec3(0.0);
     float ext = 0.0045;                                                 // extinction per metre at full density
@@ -267,7 +279,7 @@ vec4 cumulusClouds(vec3 dir) {
         float lit = exp(-tau * 110.0 * ext * 1.2) * clamp(sunDir.z * 6.0, 0.0, 1.0);
         float h = clamp((p.z - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE), 0.0, 1.0);
         vec3 amb = ambUp * (0.55 + 0.75 * h);
-        vec3 radiance = 0.95 * (sunL * lit * phase * 0.85 + amb * 1.25);
+        vec3 radiance = 0.90 * (sunL * lit * phase * 0.90 + amb * 0.78);
         float a = 1.0 - exp(-d * ext * dt);
         L += T * a * radiance;
         T *= 1.0 - a;

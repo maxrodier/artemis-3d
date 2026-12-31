@@ -185,20 +185,24 @@ void main() {
     // mixing deep-water color against sky, plus a sun specular glint.
     if (pc.uWater > 0.5 && pc.uWater < 1.5) {
         vec2 wuv = vWorldPos.xy * 0.045;
-        vec3 n1 = texture(tex, wuv + vec2(pc.uTime * 0.023, pc.uTime * 0.017)).rgb * 2.0 - 1.0;
-        vec3 n2 = texture(tex, wuv * 1.7 - vec2(pc.uTime * 0.019, pc.uTime * 0.029)).rgb * 2.0 - 1.0;
-        vec3 ripple = vec3(n1.xy + n2.xy, 2.0);
-        vec3 wn = normalize(vec3(ripple.xy * 0.35, ripple.z)); // mostly-up, z-up world
+        // Original G3_Special_Water_01_Normal_01 is DXT5nm: x in alpha, y in green.
+        vec4 s1 = texture(tex, wuv + vec2(pc.uTime * 0.023, pc.uTime * 0.017));
+        vec4 s2 = texture(texDetailA, wuv * 1.7 - vec2(pc.uTime * 0.019, pc.uTime * 0.029));
+        vec2 xy1 = vec2(s1.a, s1.g) * 2.0 - 1.0;
+        vec2 xy2 = vec2(s2.a, s2.g) * 2.0 - 1.0;
+        vec2 rippleXY = xy1 + xy2;
+        vec3 wn = normalize(vec3(rippleXY * 0.55, 2.2)); // mostly-up, z-up world
         vec3 viewDir = normalize(ubo.camPos.xyz - vWorldPos);
         float fres = 0.03 + 0.97 * pow(1.0 - max(dot(viewDir, wn), 0.0), 5.0);
-        // shallow clear water: turquoise body lit by the sun and sky, the river bed shows through; sky reflection grows with fresnel
+        // Shallow river water is predominantly refracted riverbed. Keep the body
+        // dark and the coverage low; reflectivity rises only at grazing angles.
         float dayK = 0.04 + 0.96 * clamp(ubo.env[7].w, 0.0, 1.0);
-        vec3 body = vec3(0.030, 0.095, 0.090) * dayK + vec3(0.02, 0.06, 0.06) * (amb * 0.5 + zoneSun * 0.04);
-        vec3 skyRefl = mix(gndAmb, skyAmb, 0.9) * 1.1;
+        vec3 body = vec3(0.010, 0.032, 0.027) * dayK + vec3(0.008, 0.022, 0.020) * (amb * 0.5 + zoneSun * 0.03);
+        vec3 skyRefl = mix(gndAmb, skyAmb, 0.9) * 0.75;
         vec3 wcol = mix(body, skyRefl, fres);
-        float waterAlpha = clamp(0.50 + 0.45 * fres, 0.0, 0.95);
+        float waterAlpha = clamp(0.24 + 0.58 * fres, 0.0, 0.82);
         vec3 h = normalize(viewDir + l);
-        wcol += zoneSun * pow(max(dot(wn, h), 0.0), 220.0) * 2.0;
+        wcol += zoneSun * pow(max(dot(wn, h), 0.0), 180.0) * 1.6;
         float wdist = length(vWorldPos - ubo.camPos.xyz);
         float wf = clamp((wdist - fogStart) / max(fogEnd - fogStart, 1.0), 0.0, 1.0);
         float wfog = wf * wf * 0.6 + wf * 0.4;
@@ -216,11 +220,14 @@ void main() {
     float fallAlpha = -1.0;
     if ((graphMode & 256) != 0) {
         // waterfall (G3 blend mode 7 'brighten'): flowing white veil, thicker towards the sheet's centre line
-        vec4 s0 = texture(tex, vec2(vUV.x * 2.0, vUV.y * 0.35 - pc.uTime * 0.55));
-        vec4 s1 = texture(tex, vec2(vUV.x * 3.7 + 0.31, vUV.y * 0.6 - pc.uTime * 0.9));
-        float streak = clamp((s0.r * 0.6 + s1.r * 0.7 - 0.25) * 1.5, 0.0, 1.0);
-        col = vec3(0.93, 0.97, 1.0) * (amb * 0.9 + zoneSun * 0.30 + vec3(0.12));
-        fallAlpha = clamp(streak * 0.9, 0.0, 0.92);
+        // The waterfall diffuse texture carries almost no shape in RGB; its
+        // original opacity role uses the alpha channel as the foam/streak field.
+        vec4 s0 = texture(tex, vec2(vUV.x, vUV.y - pc.uTime * 0.42));
+        vec4 s1 = texture(tex, vec2(vUV.x * 1.13 + 0.31, vUV.y * 1.31 - pc.uTime * 0.73));
+        float foam = s0.a * 0.68 + s1.a * 0.52;
+        float streak = clamp((foam - 0.34) * 1.9, 0.0, 1.0);
+        col = vec3(0.88, 0.94, 1.0) * (amb * 0.55 + zoneSun * 0.18 + vec3(0.055));
+        fallAlpha = clamp(streak * 0.58, 0.0, 0.68);
     }
 
     float dist = length(vWorldPos - ubo.camPos.xyz);

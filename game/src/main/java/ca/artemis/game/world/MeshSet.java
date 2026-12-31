@@ -8,11 +8,13 @@ public class MeshSet {
     GpuMesh lod1;              // null when the mesh has no LOD1 variant
     GpuMesh lod2;              // octahedral impostor quad, null when none
     GpuMesh[] treeLevels;      // native tree mesh LODs (index = mesh LOD, [0] == lod0); null for non-trees
+    GpuMesh[] meshLevels;      // ordinary xlmsh mesh LODs (index = descriptor LOD, [0] == lod0); null when single-level
+    float meshLodScale = 1f;   // xlmsh LoDScale factor used by projected-area selection
     int treeMeshCount;         // levels before the impostor card; == treeLevels.length when the tree has no card
-    float[] treeFadeStart;     // crossfade start time (s), valid while treeFadeFrom >= 0
-    byte[] treeFadeFrom;       // outgoing level of a running crossfade, -1 = none
-    float[] treeSeen;          // last classify time (s) the instance was visible; <0 = never
-    byte[] treeState;          // per instance current tree LOD (-1 = unset), drives selection hysteresis
+    float[] lodFadeStart;      // crossfade start time (s), valid while lodFadeFrom >= 0
+    byte[] lodFadeFrom;        // outgoing level of a running crossfade, -1 = none
+    float[] lodSeen;           // last classify time (s) the instance was visible; <0 = never
+    byte[] lodState;           // per instance current LOD (-1 = unset), drives selection hysteresis
     GpuMesh shadowProxy;       // very coarse mesh for the far shadow cascade, null when none
     float[] instances;         // instanceCount * 20 floats: 16 matrix + world center(3) + world radius
     int instanceCount;

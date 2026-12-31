@@ -116,33 +116,35 @@ public class Screenshot {
         Vma.vmaUnmapMemory(allocator.getHandle(), staging.getAllocationHandle());
 
         // burn camera state into the image so externally-shared screenshots carry
-        // enough info to reproduce the exact view
-        try {
-            EntityRenderData rd = renderingEngine.getEntityRenderer().getRenderData();
-            FlyCamera cam = rd.getCamera();
-            String line1 = String.format(java.util.Locale.ROOT,
-                "x=%.1f y=%.1f z=%.1f yaw=%.1f pitch=%.1f",
-                cam.posX, cam.posY, cam.posZ,
-                Math.toDegrees(cam.yaw), Math.toDegrees(cam.pitch));
-            String line2 = String.format(java.util.Locale.ROOT,
-                "spec: 0,%.1f,%.1f,%.1f,%.1f,%.1f,<outpath>",
-                cam.posX, cam.posY, cam.posZ,
-                Math.toDegrees(cam.yaw), Math.toDegrees(cam.pitch));
-            java.awt.Graphics2D g2 = out.createGraphics();
-            g2.setFont(new java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.BOLD, 22));
-            for (int dy = 0; dy < 2; dy++) {
-                String line = dy == 0 ? line1 : line2;
-                int y = 30 + dy * 28;
-                g2.setColor(java.awt.Color.BLACK);
-                for (int ox = -1; ox <= 1; ox++) for (int oy = -1; oy <= 1; oy++) {
-                    g2.drawString(line, 12 + ox, y + oy);
+        // enough info to reproduce the exact view; oracle comparisons disable it
+        if(Boolean.parseBoolean(System.getProperty("artemis.screenshotOverlay", "true"))) {
+            try {
+                EntityRenderData rd = renderingEngine.getEntityRenderer().getRenderData();
+                FlyCamera cam = rd.getCamera();
+                String line1 = String.format(java.util.Locale.ROOT,
+                    "x=%.1f y=%.1f z=%.1f yaw=%.1f pitch=%.1f",
+                    cam.posX, cam.posY, cam.posZ,
+                    Math.toDegrees(cam.yaw), Math.toDegrees(cam.pitch));
+                String line2 = String.format(java.util.Locale.ROOT,
+                    "spec: 0,%.1f,%.1f,%.1f,%.1f,%.1f,<outpath>",
+                    cam.posX, cam.posY, cam.posZ,
+                    Math.toDegrees(cam.yaw), Math.toDegrees(cam.pitch));
+                java.awt.Graphics2D g2 = out.createGraphics();
+                g2.setFont(new java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.BOLD, 22));
+                for (int dy = 0; dy < 2; dy++) {
+                    String line = dy == 0 ? line1 : line2;
+                    int y = 30 + dy * 28;
+                    g2.setColor(java.awt.Color.BLACK);
+                    for (int ox = -1; ox <= 1; ox++) for (int oy = -1; oy <= 1; oy++) {
+                        g2.drawString(line, 12 + ox, y + oy);
+                    }
+                    g2.setColor(java.awt.Color.WHITE);
+                    g2.drawString(line, 12, y);
                 }
-                g2.setColor(java.awt.Color.WHITE);
-                g2.drawString(line, 12, y);
+                g2.dispose();
+            } catch (Exception e) {
+                System.out.println("[screenshot] overlay failed: " + e);
             }
-            g2.dispose();
-        } catch (Exception e) {
-            System.out.println("[screenshot] overlay failed: " + e);
         }
         MemoryUtil.memFree(pp);
 

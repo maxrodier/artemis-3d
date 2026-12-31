@@ -62,8 +62,11 @@ Do not hard-code personal paths. Route new original-data paths through the same 
 
 - Shaders compile at runtime through shaderc. `ShaderUtils` supports recursive quoted `#include` resolution relative to classpath shader resources.
 - `compile_shaders.sh` is a legacy convenience script and is not the primary runtime shader path.
-- Original `.ximg` compressed mip chains are uploaded directly as matching Vulkan BC formats. Do not transcode them through PNG/BC7.
+- Original `.ximg` compressed mip chains are uploaded directly as matching Vulkan BC formats. Do not transcode them through PNG/BC7. The file payload is mip-smallest-to-largest; `WorldTextures` preserves that byte order and computes per-level offsets accordingly. Water normals are linear DXT5nm data (x in alpha, y in green), not sRGB diffuse textures.
 - Static point lights are decoded directly from `.node` property sets. Keep that path independent of cooked files.
+- `.xlmsh` files are LOD descriptors, not meshes. Preserve their ordered resource list, `LoDScale`, and aggregate bounding box when changing mesh loading.
+- Original blend mode 7 is additive brighten; mode 8 is occlusion-only/invisible in world rendering. Do not route either through conventional alpha blending.
+- `tools/oracle_capture.sh` and `tools/compare_captures.py` are committed local validation tools. They must remain asset-free: never commit oracle/reference screenshots or copied game frames.
 - The old cooked-animation/hero/collision gameplay path is removed. Pure synthetic physics tests remain and should still pass.
 
 ## Temporary module strategy

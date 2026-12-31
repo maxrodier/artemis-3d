@@ -174,9 +174,25 @@ public class OriginalWorldLoader {
         }
     }
 
+    private static final class MeshLodInfo {
+        final List<String> resources;
+        final float lodScale;
+        final float[] boundingBox;
+
+        MeshLodInfo(List<String> resources, float lodScale, float[] boundingBox) {
+            this.resources = List.copyOf(resources);
+            this.lodScale = lodScale;
+            this.boundingBox = boundingBox == null ? null : boundingBox.clone();
+        }
+
+        static MeshLodInfo single(String resource) {
+            return new MeshLodInfo(List.of(resource), 1f, null);
+        }
+    }
+
     private static final class Scan {
         final Map<String, List<float[]>> instancesByMesh = new LinkedHashMap<>();
-        final Map<String, String> resourceByMeshKey = new HashMap<>();
+        final Map<String, MeshLodInfo> lodInfoByMeshKey = new HashMap<>();
         final Map<String, List<float[]>> instancesByVegMesh = new LinkedHashMap<>();
         final Map<String, VegMeshData> vegMeshByKey = new LinkedHashMap<>();
         final Map<String, List<float[]>> instancesByTree = new LinkedHashMap<>();
@@ -193,6 +209,7 @@ public class OriginalWorldLoader {
         int baseZ = sectorCenter(CENTER_Z_CM);
         int sectorSpan = RADIUS_SECTORS * 10_000;
         float dynamicRange = (RADIUS_SECTORS + 0.75f) * 10_000f;
+        Map<String, MeshLodInfo> xlmshCache = new HashMap<>();
 
         for (Map.Entry<String, G3Vfs.Asset> assetEntry : vfs.assets().entrySet()) {
             String key = assetEntry.getKey();
@@ -248,15 +265,30 @@ public class OriginalWorldLoader {
                         + "\t" + entity.worldX() + "\t" + entity.worldY() + "\t" + entity.worldZ());
                     continue;
                 }
-                if (lowerResource.endsWith(".xlmsh")) {
-                    // xlmsh is an eCResourceMeshLoD_PS descriptor. Parse its ordered
-                    // lod list and use entry 0 (full detail) for this first ingestion
-                    // slice; explicit distance-dependent LOD selection comes later.
-                    String lodPath = lodMeshLocator.find(resource);
-                    if (lodPath == null) continue;
-                    Xlmsh lodMesh = Xlmsh.parse(vfs.read(lodPath));
-                    if (lodMesh.lod0Resource() == null) continue;
-                    resource = lodMesh.lod0Resource();
+                String placedResource = resource;
+                MeshLodInfo lodInfo = null;
+                boolean lodDescriptor = lowerResource.endsWith(".xlmsh");
+                if (lodDescriptor) {
+                    // xlmsh is an eCResourceMeshLoD_PS descriptor. Keep its ordered
+                    // mesh list, aggregate bounds and LoDScale for runtime LOD selection.
+                    if (!xlmshCache.containsKey(lowerResource)) {
+                        MeshLodInfo parsed = null;
+                        String lodPath = lodMeshLocator.find(resource);
+                        try {
+                            if (lodPath != null) {
+                                Xlmsh lodMesh = Xlmsh.parse(vfs.read(lodPath));
+                                if (!lodMesh.lodResources().isEmpty()) {
+                                    parsed = new MeshLodInfo(lodMesh.lodResources(), lodMesh.lodScale(), lodMesh.boundingBox());
+                                }
+                            }
+                        } catch (Exception e) {
+                            System.out.println("[original] xlmsh parse failed " + resource + ": " + e.getMessage());
+                        }
+                        xlmshCache.put(lowerResource, parsed);
+                    }
+                    lodInfo = xlmshCache.get(lowerResource);
+                    if (lodInfo == null) continue;
+                    resource = lodInfo.resources.get(0);
                     lowerResource = resource.toLowerCase(Locale.ROOT).replace('\\', '/');
                 }
                 if (!lowerResource.endsWith(".xcmsh")) {
@@ -275,9 +307,10 @@ public class OriginalWorldLoader {
                 float[] renderMatrix = landscape || MESH_WORLD_BASIS
                     ? G3Transforms.worldBakedMatrix(matrix12)
                     : G3Transforms.instanceMatrix(matrix12);
-                String meshKey = meshKey(resource);
+                if (lodInfo == null) lodInfo = MeshLodInfo.single(resource);
+                String meshKey = (lodDescriptor ? "xlmsh:" + meshKey(placedResource) : "xcmsh:" + meshKey(resource));
                 scan.instancesByMesh.computeIfAbsent(meshKey, k -> new ArrayList<>()).add(renderMatrix);
-                scan.resourceByMeshKey.putIfAbsent(meshKey, resource);
+                scan.lodInfoByMeshKey.putIfAbsent(meshKey, lodInfo);
                 scan.totalXcmshPlacements++;
             }
         }
@@ -366,7 +399,7 @@ public class OriginalWorldLoader {
         mats.add(fallback);
         mats.materialIndex.put("__fallback__", 0);
 
-        ByteBuffer waterBuf = ByteBuffer.wrap(new byte[]{(byte)128,(byte)128,(byte)255,(byte)255});
+        ByteBuffer waterBuf = ByteBuffer.wrap(new byte[]{0,(byte)128,0,(byte)128}); // DXT5nm flat normal: x=alpha=.5, y=green=.5
         Material water = textures.uploadTextureData("__water__", 1, 1, waterBuf);
         mats.add(water);
         mats.waterMaterialIndex = mats.materials.size() - 1;
@@ -384,31 +417,49 @@ public class OriginalWorldLoader {
             .setAddressModeV(VK11.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT)
             .build(device);
         Map<String, GpuMesh> geometryByKey = new LinkedHashMap<>();
+        Map<String, GpuMesh[]> meshLodsByKey = new LinkedHashMap<>();
         java.util.Set<String> materialNames = new java.util.LinkedHashSet<>();
         int meshIndex = 0;
+        int lodMeshes = 0;
+        boolean truncatedLodChain = false;
         for (Map.Entry<String, List<float[]>> entry : scan.instancesByMesh.entrySet()) {
             String meshKey = entry.getKey();
-            String resource = scan.resourceByMeshKey.get(meshKey);
-            String meshPath = meshLocator.find(resource);
-            if (meshPath == null) {
-                System.out.println("[original] mesh not found: " + resource);
-                continue;
-            }
-            try {
-                Xcmsh mesh = Xcmsh.parse(vfs.read(meshPath));
-                GpuMesh gpuMesh = uploadXcmsh(mesh);
-                if (gpuMesh != null) {
-                    geometryByKey.put(meshKey, gpuMesh);
-                    for (String materialName : gpuMesh.rangeMaterialName) materialNames.add(materialName);
+            MeshLodInfo lodInfo = scan.lodInfoByMeshKey.get(meshKey);
+            if (lodInfo == null || lodInfo.resources.isEmpty()) continue;
+            int wantedLevels = Math.min(lodInfo.resources.size(), 5);
+            truncatedLodChain |= lodInfo.resources.size() > wantedLevels;
+            List<GpuMesh> levels = new ArrayList<>(wantedLevels);
+            for (int level = 0; level < wantedLevels; level++) {
+                String resource = lodInfo.resources.get(level);
+                String meshPath = meshLocator.find(resource);
+                if (meshPath == null) {
+                    if (level == 0) System.out.println("[original] mesh not found: " + resource);
+                    break;
                 }
-            } catch (Exception e) {
-                System.out.println("[original] mesh load failed " + meshPath + ": " + e.getMessage());
+                try {
+                    Xcmsh mesh = Xcmsh.parse(vfs.read(meshPath));
+                    GpuMesh gpuMesh = uploadXcmsh(mesh);
+                    if (gpuMesh == null) break;
+                    levels.add(gpuMesh);
+                    lodMeshes++;
+                    for (String materialName : gpuMesh.rangeMaterialName) materialNames.add(materialName);
+                } catch (Exception e) {
+                    System.out.println("[original] mesh load failed " + meshPath + ": " + e.getMessage());
+                    break;
+                }
+            }
+            if (!levels.isEmpty()) {
+                GpuMesh[] levelArray = levels.toArray(GpuMesh[]::new);
+                meshLodsByKey.put(meshKey, levelArray);
+                geometryByKey.put(meshKey, levelArray[0]);
             }
             if (++meshIndex % 100 == 0) {
                 System.out.println("[original] meshes " + meshIndex + "/" + scan.instancesByMesh.size());
                 uploader.flushUploads();
             }
         }
+        if (truncatedLodChain) System.out.println("[original] warning: xlmsh LOD chains truncated at 5 levels");
+        System.out.println("[original] xcmsh lod meshes uploaded=" + lodMeshes + " meshKeys=" + scan.instancesByMesh.size());
         for (Map.Entry<String, VegMeshData> entry : scan.vegMeshByKey.entrySet()) {
             if (!scan.instancesByVegMesh.containsKey(entry.getKey())) continue;
             try {
@@ -462,17 +513,27 @@ public class OriginalWorldLoader {
         float minX=Float.MAX_VALUE, minY=Float.MAX_VALUE, minZ=Float.MAX_VALUE;
         float maxX=-Float.MAX_VALUE, maxY=-Float.MAX_VALUE, maxZ=-Float.MAX_VALUE;
         for (Map.Entry<String, List<float[]>> entry : scan.instancesByMesh.entrySet()) {
-            GpuMesh gpuMesh = geometryByKey.get(entry.getKey());
-            if (gpuMesh == null) continue;
+            GpuMesh[] levels = meshLodsByKey.get(entry.getKey());
+            if (levels == null || levels.length == 0) continue;
+            GpuMesh gpuMesh = levels[0];
+            MeshLodInfo lodInfo = scan.lodInfoByMeshKey.get(entry.getKey());
             MeshSet meshSet = new MeshSet();
             meshSet.lod0 = gpuMesh;
             meshSet.instanceCount = entry.getValue().size();
-            meshSet.instances = buildInstanceData(entry.getValue(), gpuMesh);
-            resolveMaterials(gpuMesh);
-            for (int r = 0; r < gpuMesh.rangeMaterial.length; r++) {
-                Material material = mats.materials.get(gpuMesh.rangeMaterial[r]);
-                if (material.blend || (RenderConfig.DEFERRED && gpuMesh.rangeMaterial[r] == mats.waterMaterialIndex)) meshSet.hasBlend = true;
-                else meshSet.hasOpaque = true;
+            float[] selectionBounds = selectionBounds(gpuMesh, lodInfo);
+            meshSet.instances = buildInstanceData(entry.getValue(), selectionBounds[0], selectionBounds[1], selectionBounds[2], selectionBounds[3]);
+            if (levels.length > 1) {
+                meshSet.meshLevels = levels;
+                meshSet.meshLodScale = lodInfo == null ? 1f : lodInfo.lodScale;
+                initialiseLodState(meshSet);
+            }
+            for (GpuMesh level : levels) {
+                resolveMaterials(level);
+                for (int r = 0; r < level.rangeMaterial.length; r++) {
+                    Material material = mats.materials.get(level.rangeMaterial[r]);
+                    if (material.blend || (RenderConfig.DEFERRED && level.rangeMaterial[r] == mats.waterMaterialIndex)) meshSet.hasBlend = true;
+                    else meshSet.hasOpaque = true;
+                }
             }
             totalInstances += meshSet.instanceCount;
             meshSets.add(meshSet);
@@ -512,13 +573,7 @@ public class OriginalWorldLoader {
             if (levels.length > 1) {
                 meshSet.treeLevels = levels;
                 meshSet.treeMeshCount = treeMeshCountByKey.getOrDefault(entry.getKey(), levels.length);
-                meshSet.treeState = new byte[meshSet.instanceCount];
-                java.util.Arrays.fill(meshSet.treeState, (byte) -1);
-                meshSet.treeFadeFrom = new byte[meshSet.instanceCount];
-                java.util.Arrays.fill(meshSet.treeFadeFrom, (byte) -1);
-                meshSet.treeFadeStart = new float[meshSet.instanceCount];
-                meshSet.treeSeen = new float[meshSet.instanceCount];
-                java.util.Arrays.fill(meshSet.treeSeen, -1f);
+                initialiseLodState(meshSet);
             }
             for (GpuMesh level : levels) {
                 resolveMaterials(level);
@@ -670,6 +725,41 @@ public class OriginalWorldLoader {
         return gpuMesh;
     }
 
+    /**
+     * Replaces the generated flat-water placeholder with the original eCShaderWater
+     * bump textures. Gothic uses the DXT5nm convention: x in alpha, y in green.
+     */
+    private void upgradeWaterMaterial(G3Vfs vfs, AssetLocator imageLocator, Xshmat xshmat) {
+        Material water = mats.materials.get(mats.waterMaterialIndex);
+        if (!"__water__".equals(water.name)) return;
+        String staticBump = xshmat.textureByRole().get("staticBump");
+        if (staticBump == null) return;
+        try {
+            String staticImagePath = imageLocator.findImage(staticBump);
+            if (staticImagePath == null) return;
+            Material staticNormal = textures.uploadTextureXimg("__water_static_normal__",
+                Ximg.parse(vfs.read(staticImagePath)), false);
+            water.view.close();
+            water.image.close();
+            water.image = staticNormal.image;
+            water.view = staticNormal.view;
+
+            String flowingBump = xshmat.textureByRole().get("flowingBump");
+            String flowingImagePath = imageLocator.findImage(flowingBump);
+            if (flowingImagePath != null && !flowingImagePath.equals(staticImagePath)) {
+                Material flowingNormal = textures.uploadTextureXimg("__water_flowing_normal__",
+                    Ximg.parse(vfs.read(flowingImagePath)), false);
+                water.image2 = flowingNormal.image;
+                water.view2 = flowingNormal.view;
+            }
+            water.name = "__water_original__";
+            System.out.println("[original] water normal textures loaded: " + staticBump
+                + (flowingBump != null ? ", " + flowingBump : ""));
+        } catch (Exception e) {
+            System.out.println("[original] water normal texture fallback: " + e.getMessage());
+        }
+    }
+
     private void uploadOriginalMaterials(G3Vfs vfs, java.util.Set<String> materialNames,
             AssetLocator materialLocator, AssetLocator imageLocator) {
         int uploaded = 0, missing = 0;
@@ -702,7 +792,12 @@ public class OriginalWorldLoader {
                     || ((lowerName.contains("water") || lowerName.contains("rivermesh"))
                         && !lowerName.contains("fall") && !lowerName.contains("lily") && !lowerName.contains("plant"));
                 if (isWater) {
+                    if (!lowerName.contains("depth")) upgradeWaterMaterial(vfs, imageLocator, xshmat);
                     mats.materialIndex.put(key, lowerName.contains("depth") ? mats.invisibleMaterialIndex : mats.waterMaterialIndex);
+                    continue;
+                }
+                if (xshmat.blendMode() == 8) {
+                    mats.materialIndex.put(key, mats.invisibleMaterialIndex);
                     continue;
                 }
                 Xshmat.DiffuseGraph graph = xshmat.diffuseGraph();
@@ -737,9 +832,10 @@ public class OriginalWorldLoader {
                     material.maskRef = xshmat.maskReference() == 0 ? 100f / 255f : xshmat.maskReference() / 255f;
                 }
                 if (xshmat.blendMode() == 2 || xshmat.blendMode() == 4 || xshmat.blendMode() == 5) material.blend = true;
-                if (xshmat.blendMode() == 7) { // 'brighten' (waterfalls): additive in G3; drawn as a scrolling translucent veil in the forward pass
+                if (xshmat.blendMode() == 7) { // 'brighten': additive in the original renderer
                     material.blend = true;
-                    material.graphMode |= 256;
+                    material.additive = true;
+                    if (lowerName.contains("water_falls")) material.graphMode |= 256;
                 }
                 mats.materialIndex.put(key, mats.materials.size());
                 mats.add(material);
@@ -998,9 +1094,35 @@ public class OriginalWorldLoader {
         mesh.boundsRadius = (float) Math.sqrt(dx*dx+dy*dy+dz*dz) / 2;
     }
 
+    private static float[] selectionBounds(GpuMesh lod0, MeshLodInfo lodInfo) {
+        float[] box = lodInfo == null ? null : lodInfo.boundingBox;
+        if (box == null || box.length < 6) {
+            return new float[] {lod0.boundsCenter[0], lod0.boundsCenter[1], lod0.boundsCenter[2], lod0.boundsRadius};
+        }
+        float dx = box[3] - box[0], dy = box[4] - box[1], dz = box[5] - box[2];
+        return new float[] {
+            (box[0] + box[3]) * 0.5f,
+            (box[1] + box[4]) * 0.5f,
+            (box[2] + box[5]) * 0.5f,
+            (float) Math.sqrt(dx * dx + dy * dy + dz * dz) * 0.5f
+        };
+    }
+
+    private static void initialiseLodState(MeshSet meshSet) {
+        meshSet.lodState = new byte[meshSet.instanceCount];
+        java.util.Arrays.fill(meshSet.lodState, (byte) -1);
+        meshSet.lodFadeFrom = new byte[meshSet.instanceCount];
+        java.util.Arrays.fill(meshSet.lodFadeFrom, (byte) -1);
+        meshSet.lodFadeStart = new float[meshSet.instanceCount];
+        meshSet.lodSeen = new float[meshSet.instanceCount];
+        java.util.Arrays.fill(meshSet.lodSeen, -1f);
+    }
+
     private static float[] buildInstanceData(List<float[]> matrices, GpuMesh lod0) {
-        float cx = lod0.boundsCenter[0], cy = lod0.boundsCenter[1], cz = lod0.boundsCenter[2];
-        float r = lod0.boundsRadius;
+        return buildInstanceData(matrices, lod0.boundsCenter[0], lod0.boundsCenter[1], lod0.boundsCenter[2], lod0.boundsRadius);
+    }
+
+    private static float[] buildInstanceData(List<float[]> matrices, float cx, float cy, float cz, float r) {
         float[] data = new float[matrices.size() * 20];
         for (int i = 0; i < matrices.size(); i++) {
             float[] m = matrices.get(i);

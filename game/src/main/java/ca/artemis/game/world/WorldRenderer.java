@@ -41,6 +41,8 @@ public class WorldRenderer {
 
     /** Forced tree mesh level for inspection; -1 = automatic angular selection. */
     public static final int TREE_LOD_FORCE = Integer.getInteger("artemis.treeLod", -1);
+    /** Forced ordinary xlmsh mesh level for inspection; -1 = automatic projected-area selection. */
+    public static final int MESH_LOD_FORCE = Integer.getInteger("artemis.meshLod", -1);
     private static final float TREE_LOD_RADIUS_SCALE = (float) Math.sqrt(Math.max(0.0, Double.parseDouble(System.getProperty("artemis.lodFactor", "1"))));
     /** Adanos treeCardRadius: 10 m in world units (centimetres). */
     private static final float TREE_CARD_RADIUS = 1000f;
@@ -66,8 +68,8 @@ public class WorldRenderer {
     private long[][] shadowAllocations;
     private Span[][][] shadowSpans;     // [frame][cascade][meshSet * 2 + lod]
     private int totalInstances;
-    private int[] treeBase;                       // per meshSet: float offset of its per-level tree regions
-    private final int[] treeCount = new int[SPAN_STRIDE];
+    private int[] levelBase;                       // per meshSet: float offset of its per-level tree regions
+    private final int[] levelInstanceCount = new int[SPAN_STRIDE];
 
     // spans[frameIndex][meshSetIndex * 3 + lod] -> visible span in that frame's stream
     private final Span[][] spans = new Span[RenderingEngine.MAX_FRAMES_IN_FLIGHT][];
@@ -90,12 +92,13 @@ public class WorldRenderer {
     public void allocateStreams(int totalInstances) {
         this.totalInstances = totalInstances;
         int floats = totalInstances * 32; // [0,total*16): lod0 up / lod1 down; [total*16, total*32): lod2
-        treeBase = new int[meshSets.size()];
+        levelBase = new int[meshSets.size()];
         for (int mi = 0; mi < meshSets.size(); mi++) {
             MeshSet ms = meshSets.get(mi);
-            if (ms.treeLevels == null) continue;
-            treeBase[mi] = floats;
-            floats += ms.treeLevels.length * ms.instanceCount * 16; // [level][instance] slices
+            GpuMesh[] levels = renderLevels(ms);
+            if (levels == null) continue;
+            levelBase[mi] = floats;
+            floats += levels.length * ms.instanceCount * 16; // [level][instance] slices
         }
         instanceBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
         instanceViews = new FloatBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
@@ -184,7 +187,7 @@ public class WorldRenderer {
             int lod1Start = back;
             int cnt0 = 0, cnt1 = 0;
 
-            if (ms.treeLevels != null) java.util.Arrays.fill(treeCount, 0);
+            if (renderLevels(ms) != null) java.util.Arrays.fill(levelInstanceCount, 0);
             int cells = ms.cellFirst != null ? ms.cellFirst.length : 1;
             for (int c = 0; c < cells; c++) {
               int iBeg = 0, iEnd = n;
@@ -228,40 +231,42 @@ public class WorldRenderer {
 
                 float dx = px - camX, dy = py - camY, dz = pz - camZ;
                 float d2 = dx*dx + dy*dy + dz*dz;
-                if (ms.treeLevels != null) {
+                GpuMesh[] levels = renderLevels(ms);
+                if (levels != null) {
                     if (radius * radius < CULL_SCREEN_RATIO * CULL_SCREEN_RATIO * d2) continue;
-                    int sel = treeLevel(ms, i, radius, d2);
-                    int cur = ms.treeState[i];
+                    int sel = ms.treeLevels != null ? treeLevel(ms, i, radius, d2) : meshLevel(ms, i, radius, d2);
+                    boolean forced = ms.treeLevels != null ? TREE_LOD_FORCE >= 0 : MESH_LOD_FORCE >= 0;
+                    int cur = ms.lodState[i];
                     int from = -1;
                     float prog = 1f;
-                    if (TREE_LOD_FORCE >= 0 || FADE_SECONDS <= 0f || cur < 0 || ms.treeSeen[i] < 0f || now - ms.treeSeen[i] > 0.5f) {
-                        ms.treeState[i] = (byte) sel;
-                        ms.treeFadeFrom[i] = -1;
+                    if (forced || FADE_SECONDS <= 0f || cur < 0 || ms.lodSeen[i] < 0f || now - ms.lodSeen[i] > 0.5f) {
+                        ms.lodState[i] = (byte) sel;
+                        ms.lodFadeFrom[i] = -1;
                         cur = sel;
                     } else {
-                        from = ms.treeFadeFrom[i];
-                        float p = from >= 0 ? Math.min(1f, (now - ms.treeFadeStart[i]) / FADE_SECONDS) : 1f;
+                        from = ms.lodFadeFrom[i];
+                        float p = from >= 0 ? Math.min(1f, (now - ms.lodFadeStart[i]) / FADE_SECONDS) : 1f;
                         if (p >= 1f) from = -1;
                         if (sel != cur) {
-                            if (from < 0) { from = cur; ms.treeFadeStart[i] = now; }
-                            else if (sel == from) { from = cur; ms.treeFadeStart[i] = now - (1f - p) * FADE_SECONDS; }
-                            else { if (p >= 0.5f) from = cur; ms.treeFadeStart[i] = now; }
+                            if (from < 0) { from = cur; ms.lodFadeStart[i] = now; }
+                            else if (sel == from) { from = cur; ms.lodFadeStart[i] = now - (1f - p) * FADE_SECONDS; }
+                            else { if (p >= 0.5f) from = cur; ms.lodFadeStart[i] = now; }
                             cur = sel;
-                            ms.treeState[i] = (byte) sel;
+                            ms.lodState[i] = (byte) sel;
                         }
-                        ms.treeFadeFrom[i] = (byte) from;
-                        if (from >= 0) prog = Math.min(1f, (now - ms.treeFadeStart[i]) / FADE_SECONDS);
+                        ms.lodFadeFrom[i] = (byte) from;
+                        if (from >= 0) prog = Math.min(1f, (now - ms.lodFadeStart[i]) / FADE_SECONDS);
                     }
-                    ms.treeSeen[i] = now;
-                    int slot = treeBase[mi] + (cur * n + treeCount[cur]) * 16;
+                    ms.lodSeen[i] = now;
+                    int slot = levelBase[mi] + (cur * n + levelInstanceCount[cur]) * 16;
                     out.put(slot, inst, s, 16);
                     out.put(slot + 3, from >= 0 ? 1f + prog : 0f);
-                    treeCount[cur]++;
+                    levelInstanceCount[cur]++;
                     if (from >= 0) {
-                        slot = treeBase[mi] + (from * n + treeCount[from]) * 16;
+                        slot = levelBase[mi] + (from * n + levelInstanceCount[from]) * 16;
                         out.put(slot, inst, s, 16);
                         out.put(slot + 3, -(1f + prog));
-                        treeCount[from]++;
+                        levelInstanceCount[from]++;
                     }
                     continue;
                 }
@@ -291,12 +296,13 @@ public class WorldRenderer {
             sp[base].offset = lod0Start; sp[base].count = cnt0;
             sp[base + 1].offset = back;   sp[base + 1].count = cnt1;
             sp[base + 2].offset = lod2Start; sp[base + 2].count = cnt2;
-            if (ms.treeLevels != null) {
+            GpuMesh[] meshSetLevels = renderLevels(ms);
+            if (meshSetLevels != null) {
                 for (int lv = 0; lv < SPAN_STRIDE; lv++) {
-                    boolean has = lv < ms.treeLevels.length;
-                    sp[base + lv].offset = has ? treeBase[mi] + lv * n * 16 : 0;
-                    sp[base + lv].count = has ? treeCount[lv] : 0;
-                    if (has) visibleTrees += treeCount[lv];
+                    boolean has = lv < meshSetLevels.length;
+                    sp[base + lv].offset = has ? levelBase[mi] + lv * n * 16 : 0;
+                    sp[base + lv].count = has ? levelInstanceCount[lv] : 0;
+                    if (has) visibleTrees += levelInstanceCount[lv];
                 }
             }
         }
@@ -313,6 +319,57 @@ public class WorldRenderer {
         }
     }
 
+    private static GpuMesh[] renderLevels(MeshSet ms) {
+        return ms.treeLevels != null ? ms.treeLevels : ms.meshLevels;
+    }
+
+    // Adanos static_cull_dx12.hlsl meshLodStage thresholds. Projected area is
+    // pi * (sphereRadius / cameraDistance)^2, dimensionless in either cm or m.
+    private static final float[] MESH_LOD_AREAS = {
+        Float.intBitsToFloat(0x3e800000), Float.intBitsToFloat(0x3d28f5c3),
+        Float.intBitsToFloat(0x3bfffbce), Float.intBitsToFloat(0x3b5f47fa),
+        Float.intBitsToFloat(0x3a79096c)
+    };
+    private static final float ORIGINAL_PI = Float.intBitsToFloat(0x40490fdb);
+
+    private static int meshLodStage(float area, int count) {
+        int stage = 0;
+        if (area <= MESH_LOD_AREAS[0]) {
+            for (int i = 0; i < 4; i++) {
+                if (area <= MESH_LOD_AREAS[i] && area > MESH_LOD_AREAS[i + 1]) {
+                    stage = i;
+                    break;
+                }
+            }
+        }
+        if (area < MESH_LOD_AREAS[4]) stage = count - 1;
+        return Math.min(stage, count - 1);
+    }
+
+    /**
+     * Adanos ordinary mesh LOD selection (world/mesh_lod.hpp as reproduced by
+     * static_cull_dx12.hlsl): projected sphere area, xlmsh LoDScale, and the
+     * original 1.21/0.81 hysteresis band around the level currently shown.
+     */
+    private static int meshLevel(MeshSet ms, int instance, float bounds, float d2) {
+        int count = ms.meshLevels.length;
+        if (MESH_LOD_FORCE >= 0) return Math.min(MESH_LOD_FORCE, count - 1);
+        float depth = (float) Math.sqrt(d2);
+        if (depth == 0f) depth = Float.intBitsToFloat(0x3727c5ac);
+        float ratio = bounds / depth;
+        float area = ratio * ORIGINAL_PI * ratio;
+        area = Math.max(0f, Math.min(1f, area));
+        float scaled = area * ms.meshLodScale;
+        int level = meshLodStage(scaled, count);
+        int shown = ms.lodState[instance];
+        if (shown >= 0 && shown < count) {
+            int nearer = meshLodStage(scaled * 1.21f, count);
+            int farther = meshLodStage(scaled * 0.81f, count);
+            level = Math.max(Math.min(shown, Math.max(nearer, farther)), Math.min(nearer, farther));
+        }
+        return level;
+    }
+
     private static float treeThreshold(MeshSet ms, int level, float cardFloor) {
         if (ms.treeMeshCount < ms.treeLevels.length && level == ms.treeMeshCount - 1) return cardFloor;
         return Math.max(0.2f / (1 << level), cardFloor);
@@ -322,7 +379,7 @@ public class WorldRenderer {
      * Adanos angular tree LOD (tree_cull_dx12.hlsl): coarsen while distance*threshold(level)
      * exceeds radius*1.1, refine while distance*threshold(level-1) is below radius*0.9. The
      * last mesh level hands over to the impostor card at the card floor. Starts from the
-     * instance's current target level (treeState) for hysteresis; does not modify state.
+     * instance's current target level (lodState) for hysteresis; does not modify state.
      */
     private static int treeLevel(MeshSet ms, int instance, float bounds, float d2) {
         int last = ms.treeLevels.length - 1;
@@ -330,7 +387,7 @@ public class WorldRenderer {
         float radius = bounds * TREE_LOD_RADIUS_SCALE;
         float dist = (float) Math.sqrt(d2);
         float cardFloor = 0.025f * (float) Math.sqrt(Math.max(1f, bounds / TREE_CARD_RADIUS));
-        int level = ms.treeState[instance];
+        int level = ms.lodState[instance];
         float up = level >= 0 ? 1.1f : 1f;
         if (level < 0) level = 0;
         while (level < last && dist * treeThreshold(ms, level, cardFloor) > radius * up) level++;
@@ -345,6 +402,9 @@ public class WorldRenderer {
     private static GpuMesh shadowAlt(MeshSet ms, int cascade) {
         if (ms.treeLevels != null) {
             return TREE_LOD_FORCE >= 0 ? null : ms.treeLevels[Math.min(Math.max(1, cascade), ms.treeMeshCount - 1)];
+        }
+        if (ms.meshLevels != null) {
+            return ms.meshLevels[Math.min(Math.max(1, cascade), ms.meshLevels.length - 1)];
         }
         return cascade >= 2 && ms.shadowProxy != null ? ms.shadowProxy : ms.lod1;
     }
@@ -376,6 +436,7 @@ public class WorldRenderer {
                        DescriptorSet[] frameSets, int frameIndex, float time, int passMask, int meshBegin, int meshEnd, int meshStride) {
         GraphicsPipeline pipeline = shaderProgram.getGraphicsPipeline();
         GraphicsPipeline blendPipeline = ((ca.artemis.engine.render.entity.EntityShaderProgram) shaderProgram).getBlendPipeline();
+        GraphicsPipeline additivePipeline = ((ca.artemis.engine.render.entity.EntityShaderProgram) shaderProgram).getAdditivePipeline();
         long layout = pipeline.getPipelineLayout();
         VulkanBuffer instBuf = instanceBuffers[frameIndex];
         Span[] sp = spans[frameIndex];
@@ -388,7 +449,7 @@ public class WorldRenderer {
 
       for (int blendPass = 0; blendPass < 2; blendPass++) {
         if ((passMask & (1 << blendPass)) == 0) continue;
-        cb.bindPipelineCmd(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, blendPass == 0 ? pipeline : blendPipeline);
+        GraphicsPipeline boundPipeline = null;
         long boundSet = -1;
         int biasState = -1;
         for (int mi = meshBegin; mi < meshEnd; mi += meshStride) {
@@ -400,7 +461,8 @@ public class WorldRenderer {
             for (int lod = 0; lod < SPAN_STRIDE; lod++) {
                 Span span = sp[base + lod];
                 if (span.count == 0) continue;
-                GpuMesh g = ms.treeLevels != null ? (lod < ms.treeLevels.length ? ms.treeLevels[lod] : null)
+                GpuMesh[] levels = renderLevels(ms);
+                GpuMesh g = levels != null ? (lod < levels.length ? levels[lod] : null)
                     : lod == 0 ? ms.lod0 : lod == 1 ? ms.lod1 : lod == 2 ? ms.lod2 : null;
                 if (g == null) continue;
 
@@ -415,8 +477,15 @@ public class WorldRenderer {
                 int statLod = ms.treeLevels != null && lod == ms.treeMeshCount ? 4 : lod;
                 boolean spanDrawn = false;
                 for (int r = 0; r < g.rangeFirst.length; r++) {
-                    boolean forwardRange = mats.materials.get(g.rangeMaterial[r]).blend || (RenderConfig.DEFERRED && g.rangeMaterial[r] == mats.waterMaterialIndex);
+                    Material material = mats.materials.get(g.rangeMaterial[r]);
+                    boolean forwardRange = material.blend || (RenderConfig.DEFERRED && g.rangeMaterial[r] == mats.waterMaterialIndex);
                     if (forwardRange != (blendPass == 1)) continue;
+                    GraphicsPipeline wantedPipeline = blendPass == 0 ? pipeline
+                        : material.additive && additivePipeline != null ? additivePipeline : blendPipeline;
+                    if (wantedPipeline != boundPipeline) {
+                        cb.bindPipelineCmd(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, wantedPipeline);
+                        boundPipeline = wantedPipeline;
+                    }
                     DescriptorSet set = frameSets[g.rangeMaterial[r]];
                     long setHandle = set.getHandle();
                     if (setHandle != boundSet) {
@@ -435,8 +504,8 @@ public class WorldRenderer {
                         biasState = wantedBias;
                     }
                     // push constants: uTime, uWater flag (vertex-stage wave displacement)
-                    Material material = mats.materials.get(g.rangeMaterial[r]);
-                    float pc1 = ms.treeLevels != null ? (lod == ms.treeMeshCount ? 3.0f : 0.0f) : lod == 2 ? 2.0f : isWater ? 1.0f : 0.0f;
+                    float pc1 = ms.treeLevels != null ? (lod == ms.treeMeshCount ? 3.0f : 0.0f)
+                        : levels == null && lod == 2 ? 2.0f : isWater ? 1.0f : 0.0f;
                     pc.put(0, time);
                     pc.put(1, pc1);
                     pc.put(2, material.maskRef);
