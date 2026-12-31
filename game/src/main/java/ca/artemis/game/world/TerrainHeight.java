@@ -54,7 +54,7 @@ public class TerrainHeight implements ca.artemis.game.physics.CollisionWorld {
     private final java.util.List<LandscapeInstance> waterInstances = new ArrayList<>();
     private final Mesh[] meshDir;
     private static final ca.artemis.game.physics.CollisionFilter FILTER =
-        new ca.artemis.game.physics.CollisionFilter(Path.of("/var/home/maxime/Data/Gothic3_Remake/assets/cooked/collision_overrides.tsv"));
+        new ca.artemis.game.physics.CollisionFilter(Path.of(GpuWorld.ROOT + "/assets/cooked/collision_overrides.tsv"));
     private final java.util.Map<String, Integer> solidFamilies = new java.util.TreeMap<>();
 
     public TerrainHeight(Path cookedDir) throws IOException {

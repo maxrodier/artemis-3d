@@ -106,7 +106,7 @@ public class AtmosphereLuts {
                 .setBufferUsage(VK11.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
                 .setMemoryIntent(MemoryIntent.HOST_VISIBLE).build(allocator);
             stateBuffer[f] = new VulkanBuffer.Builder().setLength(1).setSize(STATE_BYTES)
-                .setBufferUsage(VK11.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                .setBufferUsage(VK11.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
                 .setMemoryIntent(MemoryIntent.DEVICE_LOCAL).build(allocator);
         }
         clampSampler = new VulkanSampler.Builder()

@@ -1,19 +1,25 @@
 package ca.artemis.engine.render.post;
 
+import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK11;
+import org.lwjgl.vulkan.VkBufferImageCopy;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkMemoryBarrier;
 import org.lwjgl.vulkan.VkSubmitInfo;
 
+import ca.artemis.debug.DebugCaptureFiles;
+import ca.artemis.debug.DebugCommandCenter;
+import ca.artemis.vulkan.api.commands.CommandBufferUtils;
 import ca.artemis.vulkan.api.commands.CommandPool;
 import ca.artemis.vulkan.api.commands.PrimaryCommandBuffer;
 import ca.artemis.vulkan.api.context.VulkanContext;
@@ -26,7 +32,10 @@ import ca.artemis.vulkan.api.descriptor.DescriptorSet;
 import ca.artemis.vulkan.api.framebuffer.FramebufferObject;
 import ca.artemis.vulkan.api.framebuffer.RenderPass;
 import ca.artemis.vulkan.api.framebuffer.SurfaceSupportDetails;
+import ca.artemis.vulkan.api.memory.MemoryIntent;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
 import ca.artemis.vulkan.api.memory.VulkanFramebuffer;
+import ca.artemis.vulkan.api.memory.VulkanImage;
 import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
 import ca.artemis.vulkan.api.synchronization.VulkanFence;
 import ca.artemis.vulkan.api.synchronization.VulkanSemaphore;
@@ -34,6 +43,7 @@ import ca.artemis.engine.render.vulkan.ShaderProgram;
 import ca.artemis.engine.render.RenderData;
 import ca.artemis.engine.render.Renderer;
 import ca.artemis.engine.render.RenderingEngine;
+import ca.artemis.engine.render.debug.HdrImageWriter;
 
 /**
  * HDR post chain replacing the old pass-through UI stage:
@@ -57,6 +67,8 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private FramebufferObject bloomB;
     private FramebufferObject bloomC;
     private FramebufferObject bloomD;
+    private final VulkanBuffer[] captureReadbackBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+    private final FramebufferCapture[] framebufferCaptures = new FramebufferCapture[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
 
     public PostRenderer(VulkanContext context,
             Renderer<? extends RenderData, ? extends FramebufferObject, ? extends ShaderProgram> renderSource) {
@@ -75,6 +87,8 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     public void close() throws Exception {
         VulkanDevice device = context.getDevice();
         VulkanMemoryAllocator allocator = context.getMemoryAllocator();
+        completeAllFramebufferCaptures();
+        destroyCaptureReadbackBuffers();
         destroyBloomTargets(device, allocator);
         for (PrimaryCommandBuffer buffer : commandBuffers) buffer.close();
         for (CommandPool pool : commandPools) pool.close();
@@ -83,6 +97,8 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
 
     @Override
     public void regenerate() {
+        completeAllFramebufferCaptures();
+        destroyCaptureReadbackBuffers();
         destroyBloomTargets(context.getDevice(), context.getMemoryAllocator());
         super.regenerate();
         createBloomTargets(context.getDevice(), context.getMemoryAllocator());
@@ -165,6 +181,110 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         bloomB = null;
         bloomC = null;
         bloomD = null;
+    }
+
+    private void createCaptureReadbackBuffer(VulkanMemoryAllocator allocator, int frameIndex, int width, int height) {
+        long bytes = (long)width * height * 8;
+        captureReadbackBuffers[frameIndex] = new VulkanBuffer.Builder()
+            .setLength(1)
+            .setSize(bytes)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryIntent(MemoryIntent.HOST_READBACK)
+            .build(allocator);
+    }
+
+    private void destroyCaptureReadbackBuffers() {
+        for(int i = 0; i < captureReadbackBuffers.length; i++) {
+            if(captureReadbackBuffers[i] != null) {
+                captureReadbackBuffers[i].close();
+                captureReadbackBuffers[i] = null;
+            }
+        }
+    }
+
+    /**
+     * Arms one explicit framebuffer capture for a frame slot. The copy is recorded into that slot's normal post-chain
+     * submission and completed only after the post-chain frame fence has been observed.
+     */
+    public void prepareFramebufferCapture(DebugCommandCenter.PendingCommand pendingCommand, Path output, long frameNumber, int frameIndex) {
+        if(framebufferCaptures[frameIndex] != null) {
+            throw new IllegalStateException("A framebuffer capture is already active for frame slot " + frameIndex);
+        }
+        VulkanFramebuffer outputFramebuffer = framebufferObject.getFramebuffer(frameIndex);
+        if(captureReadbackBuffers[frameIndex] == null) {
+            createCaptureReadbackBuffer(context.getMemoryAllocator(), frameIndex,
+                outputFramebuffer.getWidth(), outputFramebuffer.getHeight());
+        }
+        framebufferCaptures[frameIndex] = new FramebufferCapture(pendingCommand, output, frameNumber,
+            outputFramebuffer.getWidth(), outputFramebuffer.getHeight());
+    }
+
+    /**
+     * Completes the capture for this frame slot after the corresponding post-chain fence has been observed.
+     * The method itself does not perform Vulkan synchronization.
+     */
+    public void completeFramebufferCapture(int frameIndex) {
+        FramebufferCapture capture = framebufferCaptures[frameIndex];
+        if(capture == null) {
+            return;
+        }
+        framebufferCaptures[frameIndex] = null;
+        try {
+            VulkanBuffer readback = captureReadbackBuffers[frameIndex];
+            long bytes = (long)capture.width() * capture.height() * 8;
+            readback.invalidate(0, bytes);
+            ByteBuffer mapped = readback.map();
+            try {
+                HdrImageWriter.writeR16G16B16A16Png(mapped, capture.width(), capture.height(), capture.output());
+            } finally {
+                readback.unmap();
+            }
+            Path metadata = DebugCaptureFiles.writeFramebufferMetadata(capture.output(), capture.frameNumber(),
+                capture.width(), capture.height(), VK11.VK_FORMAT_R16G16B16A16_SFLOAT);
+            capture.pendingCommand().complete(java.util.List.of(absolutePathString(capture.output()), absolutePathString(metadata)));
+        } catch(Exception e) {
+            capture.pendingCommand().fail("Framebuffer capture completion failed: " + e.getMessage());
+        }
+    }
+
+    private void completeAllFramebufferCaptures() {
+        for(int i = 0; i < framebufferCaptures.length; i++) {
+            completeFramebufferCapture(i);
+        }
+    }
+
+    private void recordFramebufferCapture(PrimaryCommandBuffer commandBuffer, MemoryStack stack, int frameIndex) {
+        FramebufferCapture capture = framebufferCaptures[frameIndex];
+        if(capture == null) {
+            return;
+        }
+        VulkanImage image = framebufferObject.getImage(frameIndex);
+        CommandBufferUtils.recordTransitionImageLayout(commandBuffer, stack, image, VK11.VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK11.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 1);
+
+        VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack)
+            .bufferOffset(0)
+            .bufferRowLength(0)
+            .bufferImageHeight(0)
+            .imageOffset(offset -> offset.set(0, 0, 0))
+            .imageExtent(extent -> extent.set(capture.width(), capture.height(), 1));
+        region.imageSubresource().aspectMask(VK11.VK_IMAGE_ASPECT_COLOR_BIT);
+        region.imageSubresource().mipLevel(0);
+        region.imageSubresource().baseArrayLayer(0);
+        region.imageSubresource().layerCount(1);
+        VK11.vkCmdCopyImageToBuffer(commandBuffer.getCommandBuffer(), image.getHandle(),
+            VK11.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, captureReadbackBuffers[frameIndex].getHandle(), region);
+
+        CommandBufferUtils.recordTransitionImageLayout(commandBuffer, stack, image, VK11.VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK11.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1);
+    }
+
+    private static String absolutePathString(Path path) {
+        return path.toAbsolutePath().toString();
+    }
+
+    private record FramebufferCapture(DebugCommandCenter.PendingCommand pendingCommand, Path output, long frameNumber,
+        int width, int height) {
     }
 
     public FramebufferObject getBloomTargetA() {
@@ -314,6 +434,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         drawFullscreen(stack, commandBuffer, shaderProgram.getCompositePipeline(), renderData.getCompositeSet(frameIndex),
             EXPOSURE, BLOOM_STRENGTH, SATURATION, POST_ENABLED ? 1.0f : 0.0f);
         commandBuffer.endRenderPassCmd();
+        recordFramebufferCapture(commandBuffer, stack, frameIndex);
 
         if (profiler != null) {
             profiler.cmdWriteTimestamp(commandBuffer.getCommandBuffer(), frameIndex, 3, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);

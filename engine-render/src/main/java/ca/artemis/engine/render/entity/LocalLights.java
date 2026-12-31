@@ -72,7 +72,7 @@ public class LocalLights implements AutoCloseable {
             for (int f = 0; f < frames; f++) {
                 buffers[f] = new VulkanBuffer.Builder()
                     .setLength(1).setSize((int) bytes)
-                    .setBufferUsage(VK11.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+                    .setBufferUsage(VK11.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
                     .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                     .build(allocator);
                 Vma.vmaMapMemory(allocator.getHandle(), buffers[f].getAllocationHandle(), pp);

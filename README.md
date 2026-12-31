@@ -1,292 +1,199 @@
-# Artemis - Vulkan Game Engine
+# Artemis 3D
 
-A Java-based 3D game engine built on Vulkan, using LWJGL bindings for low-level graphics programming.
+Artemis 3D is a Java 25 / LWJGL Vulkan renderer and Gothic 3 reimplementation testbed. It currently loads a cooked Gothic 3 world, renders it with a deferred HDR pipeline, animates skinned characters, resolves authored lights and weather, and exposes a local HTTP debug-control interface.
 
-## Overview
+## Legal asset provenance
 
-Artemis is a modern game engine written in Java that leverages the Vulkan graphics API for high-performance rendering. The engine features a deferred rendering pipeline with multiple render passes, a scene management system, and cross-platform window management supporting both X11 and Wayland.
+**This repository must remain asset-free.** Gothic 3 game data, extracted game files, cooked binary derivatives, textures, meshes, animations, lightmaps, and other proprietary content must not be committed or copied into this repository.
 
-## Features
+The renderer is intended for use with assets extracted locally from a legally owned Gothic 3 installation. Anyone using this code must own the game and perform that extraction/cooking locally. The repository may contain loaders, cookers, format documentation, shaders, and original replacement code, but not the proprietary game data itself.
 
-- **Vulkan-based rendering pipeline** with multi-pass architecture
-- **Deferred rendering** with entity, UI, and swapchain renderers
-- **Scene management** with session-based architecture
-- **Cross-platform support** (Linux with X11/Wayland, Windows, macOS)
-- **Hot-reloading** window resize support with automatic pipeline regeneration
-- **Memory management** using Vulkan Memory Allocator (VMA)
-- **Shader compilation** at runtime using shaderc
+The runtime currently expects an external derived-data workspace. By default it uses the historical development path:
 
-## Architecture
-
-### High-Level Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                         Application Layer                        │
-│  ┌─────────────┐    ┌──────────────┐    ┌──────────────────┐   │
-│  │ GameManager │───▶│SessionManager│───▶│   Scene System   │   │
-│  └─────────────┘    └──────────────┘    └──────────────────┘   │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                      Rendering Engine Layer                      │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │          ArtemisRenderingEngine (Frame Control)          │   │
-│  └──────────────────────────────────────────────────────────┘   │
-│           │                 │                  │                 │
-│           ▼                 ▼                  ▼                 │
-│  ┌───────────────┐ ┌───────────────┐ ┌──────────────────┐      │
-│  │    Entity     │ │      UI       │ │   Swapchain      │      │
-│  │   Renderer    │ │   Renderer    │ │   Renderer       │      │
-│  │               │ │               │ │                  │      │
-│  │ - Secondary   │ │ - Primary     │ │ - Primary        │      │
-│  │   Commands    │ │   Commands    │ │   Commands       │      │
-│  │ - Culling     │ │ - Compositing │ │ - Presentation   │      │
-│  └───────────────┘ └───────────────┘ └──────────────────┘      │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    Vulkan Abstraction Layer                      │
-│  ┌─────────────┐  ┌──────────────┐  ┌───────────────────┐      │
-│  │   Context   │  │   Pipeline   │  │   Framebuffer     │      │
-│  │  - Instance │  │  - Shaders   │  │  - RenderPass     │      │
-│  │  - Device   │  │  - Graphics  │  │  - Swapchain      │      │
-│  │  - Surface  │  │    Pipeline  │  │  - Attachments    │      │
-│  └─────────────┘  └──────────────┘  └───────────────────┘      │
-│                                                                  │
-│  ┌─────────────┐  ┌──────────────┐  ┌───────────────────┐      │
-│  │   Memory    │  │  Commands    │  │  Synchronization  │      │
-│  │  - Buffers  │  │  - Pools     │  │  - Semaphores     │      │
-│  │  - Images   │  │  - Primary   │  │  - Fences         │      │
-│  │  - VMA      │  │  - Secondary │  │                   │      │
-│  └─────────────┘  └──────────────┘  └───────────────────┘      │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                         LWJGL Bindings                           │
-│              Vulkan 1.1 │ GLFW │ VMA │ Shaderc                  │
-└─────────────────────────────────────────────────────────────────┘
+```text
+/var/home/maxime/Data/Gothic3_Remake
 ```
 
-### Rendering Pipeline
+Override it with either:
 
-The engine uses a **three-pass deferred rendering pipeline**:
-
-```
-Frame Start
-    │
-    ▼
-┌─────────────────────────┐
-│  Pass 1: Entity Pass    │
-│  ─────────────────────  │
-│  • Render 3D geometry   │
-│  • Secondary commands   │
-│  • Output: HDR buffer   │
-│    (R16G16B16A16_SFLOAT)│
-└─────────────────────────┘
-    │
-    ▼ [Wait: Entity Complete Semaphore]
-    │
-┌─────────────────────────┐
-│  Pass 2: UI Pass        │
-│  ─────────────────────  │
-│  • Composite UI         │
-│  • Sample entity buffer │
-│  • Output: HDR buffer   │
-│    (R16G16B16A16_SFLOAT)│
-└─────────────────────────┘
-    │
-    ▼ [Wait: UI Complete Semaphore]
-    │
-┌─────────────────────────┐
-│  Pass 3: Swapchain Pass │
-│  ─────────────────────  │
-│  • Final composition    │
-│  • Sample UI buffer     │
-│  • Output: Swapchain    │
-│    (B8G8R8A8_SRGB)      │
-└─────────────────────────┘
-    │
-    ▼
-Present to Screen
+```bash
+-Dartemis.gothic3.root=/path/to/Gothic3_Remake
 ```
 
-### Key Components
+or:
 
-**Core Systems:**
-- `ArtemisEngine` - Main engine instance managing window, input, and Vulkan context
-- `GameManager` - Game loop and frame timing
-- `SessionManager` - Scene lifecycle management
-- `ArtemisRenderingEngine` - Renderer orchestration and frame synchronization
+```bash
+ARTEMIS_GOTHIC3_ROOT=/path/to/Gothic3_Remake
+```
 
-**Vulkan Subsystems:**
-- `VulkanContext` - Instance, device, surface, and memory allocator
-- `RenderPass` - Configurable render pass builder
-- `GraphicsPipeline` - Shader compilation and pipeline state
-- `FramebufferObject` - Render targets and image management
-- `CommandBuffer` - Primary and secondary command recording
+That directory is expected to contain the existing cooked/extracted workspace layout, especially `assets/cooked`. Bootstrapping that layout directly from a stock Gothic 3 installation is not yet a polished one-command process; treat the current tree as an engine-development repository rather than an end-user installer.
 
-**Rendering:**
-- `EntityRenderer` - 3D geometry rendering with secondary command buffers
-- `UiRenderer` - UI composition pass
-- `SwapchainRenderer` - Final presentation pass
+## Repository layout
 
-## Prerequisites
+```text
+artemis-vulkan-api   neutral low-level Vulkan API copy
+artemis-debug-core   transport-independent debug command/resource model
+artemis-debug-http   optional loopback HTTP debug transport
+engine-core          windowing, input, math, animation primitives
+engine-render        Vulkan renderer and render orchestration
+game                 Gothic world loading, gameplay, assets, scenes
+tools-cook           offline cooked-data generation tools
+```
 
-- **Java 17** or higher
-- **Maven 3.6+**
-- **Vulkan SDK** installed and configured
-- **Graphics drivers** with Vulkan 1.1+ support
-- Platform-specific:
-  - Linux: X11 or Wayland development libraries
-  - Windows: Visual C++ Redistributable
-  - macOS: MoltenVK
+`artemis-vulkan-api`, `artemis-debug-core`, and `artemis-debug-http` are intentionally temporary in-repository copies. They are being hardened against this demanding 3D renderer before extraction into standalone reusable repositories. Do not treat their exact package/API shape as stable yet.
 
 ## Building
 
-Build the project using Maven:
+Requirements:
+
+- Java 25
+- Maven
+- a Vulkan-capable GPU/driver
+- LWJGL natives resolved by Maven for the host platform
+
+Build everything:
 
 ```bash
 mvn clean package
 ```
 
-This will create two JAR files in the `target` directory:
-- `artemis-0.0.1-SNAPSHOT.jar` - Basic JAR
-- `artemis-0.0.1-SNAPSHOT-jar-with-dependencies.jar` - Standalone JAR with all dependencies
+Run tests:
+
+```bash
+mvn test
+```
+
+Some older engine/game tests are plain Java main-class tests rather than JUnit tests:
+
+```bash
+java -cp engine-core/target/classes:engine-core/target/test-classes \
+  ca.artemis.engine.anim.AnimTests
+
+java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
+  ca.artemis.game.physics.PhysicsTests
+
+java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
+  ca.artemis.game.world.CollisionTests
+```
+
+`CollisionTests` reads the external cooked asset workspace.
 
 ## Running
 
-Execute the application using the standalone JAR:
+```bash
+java \
+  -Dartemis.gothic3.root=/path/to/Gothic3_Remake \
+  -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar
+```
+
+Useful smoke-test properties/options:
 
 ```bash
-java -jar target/artemis-0.0.1-SNAPSHOT-jar-with-dependencies.jar
+java \
+  -Dartemis.vulkan.validation=true \
+  -Dartemis.width=800 \
+  -Dartemis.height=600 \
+  -Dartemis.dayMinutes=0 \
+  -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
+  --frames 5
 ```
 
-### Runtime Controls
+`--frames N` is translated into the existing `autoexit` harness. `-Dartemis.testResize=N` forces swapchain regeneration on frame `N`.
 
-- **F11** - Toggle fullscreen mode
-- **Window resize** - Automatically regenerates rendering pipeline
-- **Close window** - Graceful shutdown
+## Cooking external data
 
-## Project Structure
+Cooked data is written to the external asset workspace, never to this repository:
 
-```
-src/main/java/ca/artemis/
-├── engine/                    # Core engine systems
-│   ├── core/                  # Window, input management
-│   ├── rendering/             # Rendering abstractions
-│   │   ├── entity/           # Entity renderer
-│   │   ├── ui/               # UI renderer
-│   │   └── swapchain/        # Swapchain renderer
-│   ├── vulkan/               # Vulkan API wrappers
-│   │   ├── api/              
-│   │   │   ├── commands/     # Command buffers
-│   │   │   ├── context/      # Instance, device, surface
-│   │   │   ├── descriptor/   # Descriptor sets
-│   │   │   ├── framebuffer/  # Render passes, framebuffers
-│   │   │   ├── memory/       # Buffers, images, VMA
-│   │   │   ├── pipeline/     # Graphics pipelines, shaders
-│   │   │   └── synchronization/ # Fences, semaphores
-│   │   └── core/             # Shader programs, meshes
-│   ├── scenes/               # Scene management
-│   ├── sessions/             # Session management
-│   └── maths/                # Math utilities
-├── game/                     # Game-specific code
-│   ├── rendering/            # Game rendering engine
-│   └── scenes/               # Game scenes
-└── UniformBufferObject.java  # Shader uniform data
-
-src/main/resources/
-├── shaders/                  # GLSL shader sources
-│   ├── simple.vert          # Entity vertex shader
-│   ├── simple.frag          # Entity fragment shader
-│   ├── swapchain.vert       # Final pass vertex shader
-│   └── swapchain.frag       # Final pass fragment shader
-└── icons/                    # Application icons
+```bash
+java \
+  -cp tools-cook/target/classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
+  ca.artemis.cook.CookMain /path/to/Gothic3_Remake /path/to/Gothic3_Remake/assets/cooked
 ```
 
-## Configuration
+Texture cooking expects the ignored native executable:
 
-Window configuration can be modified in `ArtemisEngine.Builder`:
-
-```java
-this.window = new Window.Builder(800, 600, "Artemis").build();
+```text
+tools-cook/native/bc7tool/bc7tool
 ```
 
-Rendering configuration:
-- `MAX_FRAMES_IN_FLIGHT = 2` - Number of frames to process concurrently
-- HDR format: `VK_FORMAT_R16G16B16A16_SFLOAT`
-- Swapchain format: `VK_FORMAT_B8G8R8A8_SRGB`
+The source is vendored under `tools-cook/native/bc7tool` and can normally be built with:
 
-## Memory Management
-
-The engine uses Vulkan Memory Allocator (VMA) for efficient GPU memory management:
-- Automatic memory pooling
-- Defragmentation support
-- CPU-to-GPU staging buffers
-- GPU-only memory for vertex/index buffers
-
-## Synchronization Model
-
-Frame synchronization uses a dual semaphore chain:
-
-```
-Frame N:
-  Entity Pass → [Entity Semaphore] → UI Pass → [UI Semaphore] → Swapchain Pass
-                                                                       │
-Frame N+1:                                                             │
-  Wait on Fence ←────────────────────────────────────────────────────┘
+```bash
+cd tools-cook/native/bc7tool
+g++ -O3 -o bc7tool bc7tool.cpp bc7enc.cpp lodepng.cpp
 ```
 
-Each renderer maintains:
-- **Wait Semaphores** - From previous stage
-- **Signal Semaphores** - For next stage
-- **Fences** - For CPU-GPU synchronization
+The executable itself is ignored and must not be committed. If it is absent, cooking skips BC7 texture generation and the runtime falls back for those textures, producing `not BC7_UNORM` warnings for stale placeholder DDS files.
 
-## Platform Support
+## HTTP debug control plane
 
-### Linux
-- X11 (primary)
-- Wayland (experimental, libdecor disabled)
-- Auto-detection via `XDG_SESSION_TYPE` environment variable
+The game assembly includes the optional loopback HTTP debug service. It binds only to `127.0.0.1`, requires a random per-process token, and writes output only beneath a configured capture directory.
 
-### Windows
-- Win32 native windowing
+Useful properties:
 
-### macOS
-- MoltenVK required for Vulkan support
+```text
+-Dartemis.debug.http.enabled=true
+-Dartemis.debug.http.port=47672
+-Dartemis.debug.output.dir=target/debug-captures
+-Dartemis.debug.http.token.file=target/artemis-debug/debug-token
+```
 
-## Known Limitations
+If no port is configured, an ephemeral port is selected and printed at startup. Read the token from the token file:
 
-- No depth buffer in current implementation
-- UI shaders are placeholder (empty)
-- Single queue family usage
-- Fixed viewport (matches window size)
-- No texture loading system yet
+```bash
+TOKEN=$(cat target/artemis-debug/debug-token)
+BASE=http://127.0.0.1:47672/debug/v1
+```
+
+Endpoints:
+
+```text
+GET  /resources
+GET  /stats
+GET  /requests/{id}
+POST /framebuffer/capture?output=frame.png
+POST /buffers/{resource}/dump?output=buffer.bin
+POST /buffers/dump-all
+```
+
+Every request must include:
+
+```text
+X-Artemis-Debug-Token: <token>
+```
+
+Capture requests are asynchronous and return `202 Accepted`; poll `/requests/{id}` until the status is `completed` or `failed`. The HTTP thread never touches Vulkan objects directly. Commands execute on the render thread at frame boundaries.
+
+Currently exposed buffer resources are deliberately small renderer resources:
+
+```text
+entity.camera[0]       entity.camera[1]
+entity.atmosphere[0]   entity.atmosphere[1]
+entity.lights[0]       entity.lights[1]
+```
+
+`post.framebuffer` is the composited HDR framebuffer capture resource. Asset-scale mesh and texture buffers are intentionally not exposed through this generic endpoint yet.
+
+Example:
+
+```bash
+curl -X POST \
+  -H "X-Artemis-Debug-Token: $TOKEN" \
+  "$BASE/framebuffer/capture?output=frame.png"
+
+curl -X POST \
+  -H "X-Artemis-Debug-Token: $TOKEN" \
+  "$BASE/buffers/entity.camera%5B0%5D/dump?output=camera0.bin"
+```
+
+## Renderer notes
+
+- Runtime shader compilation uses shaderc through `artemis-vulkan-api`; quoted GLSL `#include` directives are resolved recursively from classpath shader resources.
+- The entity pass is a multi-subpass deferred pipeline with geometry, lighting, forward, cascaded shadows, atmosphere LUTs, and local lights.
+- Parallel secondary geometry recording uses one pinned single-thread executor per worker because command pools are thread-confined.
+- The post chain produces an `R16G16B16A16_SFLOAT` composited image. Debug framebuffer captures copy that image into per-frame readback buffers and complete only after the corresponding post-chain fence is observed.
+- Window/swapchain regeneration is supported; validation smoke tests should produce no `[vulkan ...]` validation lines.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
-
-## Dependencies
-
-- **LWJGL 3.3.4** - Java bindings for native libraries
-  - Vulkan
-  - GLFW (windowing)
-  - VMA (memory allocation)
-  - Shaderc (shader compilation)
-- **GLM Java** - OpenGL Mathematics
-- **Gson 2.8.8** - JSON serialization
-
-## Performance Notes
-
-The engine supports automatic pipeline regeneration on window resize, which includes:
-- Waiting for device idle
-- Recreating framebuffers and render passes
-- Recompiling graphics pipelines
-- Window size debouncing (500ms) to avoid excessive regeneration
-
-Frame timing is calculated using nanosecond precision with FPS counter output to console.
+This project is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).

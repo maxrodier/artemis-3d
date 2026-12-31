@@ -183,6 +183,18 @@ public class EntityRenderData extends RenderData {
         return camera;
     }
 
+    public VulkanBuffer getUniformBuffer(int frame) {
+        return uniformBuffers.get(frame);
+    }
+
+    public AtmosphereLuts getAtmosphere() {
+        return atmosphere;
+    }
+
+    public LocalLights getLocalLights() {
+        return localLights;
+    }
+
     private static FlyCamera createSpawnCamera(RenderWorld world, long windowId) {
         String override = System.getProperty("campos");
         if (override != null) {
@@ -211,7 +223,7 @@ public class EntityRenderData extends RenderData {
             uniformBuffers.add(new VulkanBuffer.Builder()
                 .setLength(1)
                 .setSize(UBO_BYTES)
-                .setBufferUsage(VK11.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
+                .setBufferUsage(VK11.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
                 .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                 .build(context.getMemoryAllocator()));
         }

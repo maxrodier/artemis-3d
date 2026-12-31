@@ -1,18 +1,39 @@
 package ca.artemis.engine.render;
 
+import java.io.IOException;
 import java.nio.IntBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.ServiceLoader;
+import java.util.function.Supplier;
 
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.KHRSwapchain;
 import org.lwjgl.vulkan.VK11;
 
+import ca.artemis.debug.DebugCaptureFiles;
+import ca.artemis.debug.DebugCommand;
+import ca.artemis.debug.DebugCommandCenter;
+import ca.artemis.debug.DebugControlContext;
+import ca.artemis.debug.DebugControlService;
+import ca.artemis.debug.DebugRenderStats;
+import ca.artemis.debug.DebugRequestSnapshot;
+import ca.artemis.debug.DebugResourceInfo;
 import ca.artemis.engine.core.Window;
-import ca.artemis.engine.render.RenderingEngine;
+import ca.artemis.engine.render.entity.EntityRenderData;
 import ca.artemis.engine.render.entity.EntityRenderer;
+import ca.artemis.engine.render.entity.LocalLights;
 import ca.artemis.engine.render.swapchain.SwapchainRenderer;
 import ca.artemis.engine.render.post.PostRenderer;
+import ca.artemis.vulkan.api.commands.CommandPool;
 import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.memory.BufferReadbacks;
+import ca.artemis.vulkan.api.memory.VulkanBuffer;
 import ca.artemis.engine.render.debug.GpuProfiler;
 
 public class ArtemisRenderingEngine extends RenderingEngine {
@@ -26,8 +47,17 @@ public class ArtemisRenderingEngine extends RenderingEngine {
     private final PostRenderer postRenderer;
     private final SwapchainRenderer swapchainRenderer;
     private final GpuProfiler gpuProfiler;
+    private final DebugCommandCenter debugCommandCenter = new DebugCommandCenter();
+    private final DebugControlContext debugControlContext;
+    private final List<DebugControlService> debugControlServices;
+    private final CommandPool debugCommandPool;
+    private final Path debugOutputDirectory;
 
     private int currentFrameIndex;
+    private long renderedFrames;
+    private long acquiredImages;
+    private long successfulPresents;
+    private long swapchainRecreations;
 
     private int lastWindowWidth = -1;
     private int lastWindowHeight = -1;
@@ -47,6 +77,14 @@ public class ArtemisRenderingEngine extends RenderingEngine {
         gpuProfiler.registerZone(8, "gbuffer");
         gpuProfiler.registerZone(10, "lighting");
         gpuProfiler.registerZone(12, "forward");
+
+        int queueFamilyIndex = context.getPhysicalDevice().getQueueFamilies().get(0).getIndex();
+        this.debugCommandPool = new CommandPool(context.getDevice(), queueFamilyIndex, VK11.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT);
+        this.debugOutputDirectory = Path.of(System.getProperty("artemis.debug.output.dir", "target/debug-captures"))
+            .toAbsolutePath()
+            .normalize();
+        this.debugControlContext = createDebugControlContext();
+        this.debugControlServices = startDebugControlServices(debugControlContext);
         
         // Add resize listener for window resize events
         addResizeListener(context, window, this);
@@ -54,10 +92,60 @@ public class ArtemisRenderingEngine extends RenderingEngine {
 
     @Override
     public void close() throws Exception {
+        closeDebugControlServices();
+        debugCommandPool.close();
         gpuProfiler.close();
         swapchainRenderer.close();
         postRenderer.close();
         entityRenderer.close();
+    }
+
+    private void closeDebugControlServices() {
+        for(DebugControlService service : debugControlServices) {
+            service.close();
+        }
+    }
+
+    private DebugControlContext createDebugControlContext() {
+        return new DebugControlContext() {
+            @Override
+            public DebugRequestSnapshot submit(DebugCommand command) {
+                return debugCommandCenter.submit(command);
+            }
+
+            @Override
+            public Optional<DebugRequestSnapshot> getRequest(String id) {
+                return debugCommandCenter.getRequest(id);
+            }
+
+            @Override
+            public List<DebugResourceInfo> listResources() {
+                return getDebugResources();
+            }
+
+            @Override
+            public DebugRenderStats getRenderStats() {
+                return getDebugStats();
+            }
+        };
+    }
+
+    private static List<DebugControlService> startDebugControlServices(DebugControlContext context) {
+        List<DebugControlService> startedServices = new ArrayList<>();
+        for(DebugControlService service : ServiceLoader.load(DebugControlService.class)) {
+            try {
+                service.start(context);
+                startedServices.add(service);
+            } catch(RuntimeException e) {
+                try {
+                    service.close();
+                } catch(RuntimeException closeFailure) {
+                    e.addSuppressed(closeFailure);
+                }
+                throw e;
+            }
+        }
+        return startedServices;
     }
 
     private static void addResizeListener(VulkanContext context, Window window, ArtemisRenderingEngine engine) {
@@ -80,7 +168,9 @@ public class ArtemisRenderingEngine extends RenderingEngine {
             System.out.println("[test] forcing regeneration at frame " + TEST_RESIZE_FRAME);
             regenerate();
         }
-        if(swapchainRenderer.acquireNextSwapchainImage(stack, context) == KHRSwapchain.VK_SUBOPTIMAL_KHR){
+        int acquireResult = swapchainRenderer.acquireNextSwapchainImage(stack, context);
+        acquiredImages++;
+        if(acquireResult == KHRSwapchain.VK_SUBOPTIMAL_KHR){
             regenerate();
             return false;
         }
@@ -92,10 +182,12 @@ public class ArtemisRenderingEngine extends RenderingEngine {
     private static final int TEST_RESIZE_FRAME = Integer.getInteger("artemis.testResize", -1);
 
     public void render(MemoryStack stack) {
+        processDebugCommand(stack);
         entityRenderer.render(stack, context);
         postRenderer.render(stack, context);
         swapchainRenderer.render(stack, context);
         present(stack);
+        renderedFrames++;
 
         gpuProfiler.reportThrottled();
 
@@ -105,8 +197,124 @@ public class ArtemisRenderingEngine extends RenderingEngine {
         swapchainRenderer.getRenderData().setFrameIndex(currentFrameIndex);
     }
 
+    private void processDebugCommand(MemoryStack stack) {
+        Optional<DebugCommandCenter.PendingCommand> polled = debugCommandCenter.poll();
+        if(polled.isEmpty()) {
+            return;
+        }
+        DebugCommandCenter.PendingCommand pendingCommand = polled.get();
+        try {
+            switch(pendingCommand.command().type()) {
+                case CAPTURE_FRAMEBUFFER -> prepareFramebufferCapture(pendingCommand);
+                case DUMP_BUFFER -> pendingCommand.complete(dumpDebugBuffer(
+                    pendingCommand.command().resourceName().orElseThrow(), pendingCommand.command().outputName(), stack));
+                case DUMP_ALL_BUFFERS -> pendingCommand.complete(dumpAllDebugBuffers(stack));
+            }
+        } catch(Exception e) {
+            pendingCommand.fail(e.getMessage() == null ? "Debug command failed" : e.getMessage());
+        }
+    }
+
+    private void prepareFramebufferCapture(DebugCommandCenter.PendingCommand pendingCommand) throws IOException {
+        String generatedName = "framebuffer-frame-%06d.png".formatted(renderedFrames);
+        Path output = DebugCaptureFiles.resolveOutput(debugOutputDirectory, pendingCommand.command().outputName(), generatedName);
+        postRenderer.prepareFramebufferCapture(pendingCommand, output, renderedFrames, currentFrameIndex);
+    }
+
+    private List<String> dumpDebugBuffer(String resourceName, Optional<String> outputName, MemoryStack stack) throws IOException {
+        DebugBufferResource resource = findDebugBufferResource(resourceName);
+        byte[] bytes = BufferReadbacks.readBackBytes(context.getDevice(), context.getMemoryAllocator(),
+            context.getDevice().getGraphicsQueue(), debugCommandPool, resource.buffer().get(), 0, resource.info().byteSize());
+        Path output = DebugCaptureFiles.resolveOutput(debugOutputDirectory, outputName, generatedBufferFileName(resource.info()));
+        Files.write(output, bytes);
+        Path metadata = DebugCaptureFiles.writeBufferMetadata(output, resource.info(), renderedFrames);
+        return List.of(absolutePathString(output), absolutePathString(metadata));
+    }
+
+    private List<String> dumpAllDebugBuffers(MemoryStack stack) throws IOException {
+        List<String> outputFiles = new ArrayList<>();
+        for(DebugBufferResource resource : getDebugBufferResources()) {
+            outputFiles.addAll(dumpDebugBuffer(resource.info().name(), Optional.empty(), stack));
+        }
+        return outputFiles;
+    }
+
+    private DebugBufferResource findDebugBufferResource(String resourceName) {
+        for(DebugBufferResource resource : getDebugBufferResources()) {
+            if(resource.info().name().equals(resourceName)) {
+                return resource;
+            }
+        }
+        throw new IllegalArgumentException("Unknown debug buffer resource: " + resourceName);
+    }
+
+    private String generatedBufferFileName(DebugResourceInfo resource) {
+        String safeName = resource.name().replaceAll("[^A-Za-z0-9._-]", "_");
+        return safeName + "-frame-%06d.bin".formatted(renderedFrames);
+    }
+
+    private List<DebugResourceInfo> getDebugResources() {
+        List<DebugResourceInfo> resources = new ArrayList<>();
+        resources.add(DebugResourceInfo.framebuffer("post.framebuffer"));
+        for(DebugBufferResource resource : getDebugBufferResources()) {
+            resources.add(resource.info());
+        }
+        return resources;
+    }
+
+    /**
+     * Small, intentionally curated renderer resources. Mesh and texture storage is asset-scale and is not exposed
+     * through the generic buffer-dump endpoint.
+     */
+    private List<DebugBufferResource> getDebugBufferResources() {
+        EntityRenderData entityData = entityRenderer.getRenderData();
+        if(entityData == null) {
+            return List.of();
+        }
+        List<DebugBufferResource> resources = new ArrayList<>();
+        for(int frame = 0; frame < MAX_FRAMES_IN_FLIGHT; frame++) {
+            final int frameIndex = frame;
+            addDebugBufferResource(resources, "entity.camera[" + frame + "]", frameIndex, true,
+                () -> entityData.getUniformBuffer(frameIndex), 4);
+            addDebugBufferResource(resources, "entity.atmosphere[" + frame + "]", frameIndex, false,
+                () -> entityData.getAtmosphere().getStateBuffer(frameIndex), 4);
+            LocalLights localLights = entityData.getLocalLights();
+            if(localLights != null) {
+                addDebugBufferResource(resources, "entity.lights[" + frame + "]", frameIndex, true,
+                    () -> localLights.getBuffer(frameIndex), 4);
+            }
+        }
+        return resources;
+    }
+
+    private static void addDebugBufferResource(List<DebugBufferResource> resources, String name, int frameIndex,
+        boolean hostVisible, Supplier<VulkanBuffer> buffer, long elementSize) {
+        VulkanBuffer value = buffer.get();
+        resources.add(new DebugBufferResource(
+            new DebugResourceInfo(name, DebugResourceInfo.Kind.BUFFER, value.getByteSize(), elementSize,
+                OptionalInt.of(frameIndex), hostVisible),
+            buffer));
+    }
+
+    private DebugRenderStats getDebugStats() {
+        int width = context.getSurfaceSupportDetails().getSurfaceExtent().width();
+        int height = context.getSurfaceSupportDetails().getSurfaceExtent().height();
+        return new DebugRenderStats(renderedFrames, acquiredImages, successfulPresents, 0,
+            swapchainRecreations, width, height, false);
+    }
+
+    private static String absolutePathString(Path path) {
+        return path.toAbsolutePath().toString();
+    }
+
+    private record DebugBufferResource(DebugResourceInfo info, Supplier<VulkanBuffer> buffer) {
+    }
+
     private void present(MemoryStack stack) {
         int result = swapchainRenderer.present(stack, context);
+        if(result == VK11.VK_SUCCESS) {
+            successfulPresents++;
+        }
         if (result == KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR || result == KHRSwapchain.VK_SUBOPTIMAL_KHR) {
             regenerate();
         }
@@ -133,6 +341,7 @@ public class ArtemisRenderingEngine extends RenderingEngine {
         }
         
         System.out.println("Regenerating rendering resources due to resize");
+        swapchainRecreations++;
 
         // Wait for device to be idle before recreation
         VK11.vkDeviceWaitIdle(context.getDevice().getHandle());

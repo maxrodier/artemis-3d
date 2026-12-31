@@ -25,7 +25,7 @@ public final class LightCook {
     private static final int MAGIC = 0x3154494C; // 'LIT1' little endian
 
     public static void main(String[] args) throws IOException {
-        String root = args.length > 0 ? args[0] : "/var/home/maxime/Data/Gothic3_Remake";
+        String root = args.length > 0 ? args[0] : System.getProperty("artemis.gothic3.root", System.getenv().getOrDefault("ARTEMIS_GOTHIC3_ROOT", "/var/home/maxime/Data/Gothic3_Remake"));
         cook(Path.of(root + "/assets_extracted/lights.tsv"), Path.of(root + "/assets/cooked/lights.clit"));
     }
 

@@ -92,7 +92,7 @@ public class CookMain {
     }
 
     public static void main(String[] args) throws Exception {
-        String root = args.length > 0 ? args[0] : "/var/home/maxime/Data/Gothic3_Remake";
+        String root = args.length > 0 ? args[0] : System.getProperty("artemis.gothic3.root", System.getenv().getOrDefault("ARTEMIS_GOTHIC3_ROOT", "/var/home/maxime/Data/Gothic3_Remake"));
         Path out = Path.of(args.length > 1 ? args[1] : root + "/assets/cooked");
         Files.createDirectories(out);
 
