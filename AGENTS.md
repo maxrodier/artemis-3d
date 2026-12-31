@@ -47,7 +47,7 @@ For both smoke runs, inspect output for `[vulkan ` validation lines; the expecte
 
 ## Runtime data location
 
-`GpuWorld.ROOT` is configured by `-Dartemis.gothic3.root` or `ARTEMIS_GOTHIC3_ROOT`. The historical fallback is `/var/home/maxime/Data/Gothic3_Remake`. Do not hard-code additional personal paths; route new external-data paths through the same configuration.
+`GpuWorld.ROOT` is configured by `-Dartemis.gothic3.root` or `ARTEMIS_GOTHIC3_ROOT`. The default is `~/Data/Gothic3_Remake`. Do not hard-code additional personal paths; route new external-data paths through the same configuration.
 
 ## Vulkan/threading rules specific to this tree
 

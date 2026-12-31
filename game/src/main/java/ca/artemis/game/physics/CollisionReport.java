@@ -16,7 +16,7 @@ import java.util.List;
 public final class CollisionReport {
 
     public static void main(String[] args) throws Exception {
-        Path dir = Path.of(args.length > 0 ? args[0] : "/var/home/maxime/Data/Gothic3_Remake/assets/cooked");
+        Path dir = Path.of(args.length > 0 ? args[0] : java.nio.file.Path.of(System.getProperty("user.home"), "Data", "Gothic3_Remake", "assets", "cooked").toString());
         CollisionFilter filter = new CollisionFilter(dir.resolve("collision_overrides.tsv"));
         // mesh bounding radii for world-size estimates (cm; instance scale converts to m)
         FileChannel mc = new RandomAccessFile(dir.resolve("meshes.cmesh").toFile(), "r").getChannel();

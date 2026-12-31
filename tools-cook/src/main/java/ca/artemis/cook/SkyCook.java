@@ -25,7 +25,7 @@ public final class SkyCook {
     private static final int MAGIC = 0x31594B53; // 'SKY1' little endian
 
     public static void main(String[] args) throws IOException {
-        String root = args.length > 0 ? args[0] : System.getProperty("artemis.gothic3.root", System.getenv().getOrDefault("ARTEMIS_GOTHIC3_ROOT", "/var/home/maxime/Data/Gothic3_Remake"));
+        String root = args.length > 0 ? args[0] : System.getProperty("artemis.gothic3.root", System.getenv().getOrDefault("ARTEMIS_GOTHIC3_ROOT", java.nio.file.Path.of(System.getProperty("user.home"), "Data", "Gothic3_Remake").toString()));
         cookAll(Path.of(root + "/assets_src/sky"), Path.of(root + "/assets/cooked/sky"));
     }
 

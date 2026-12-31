@@ -11,7 +11,7 @@ The renderer is intended for use with assets extracted locally from a legally ow
 The runtime currently expects an external derived-data workspace. By default it uses the historical development path:
 
 ```text
-/var/home/maxime/Data/Gothic3_Remake
+~/Data/Gothic3_Remake
 ```
 
 Override it with either:
@@ -106,8 +106,8 @@ Cooked data is written to the external asset workspace, never to this repository
 
 ```bash
 java \
-  -cp tools-cook/target/classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
-  ca.artemis.cook.CookMain /path/to/Gothic3_Remake /path/to/Gothic3_Remake/assets/cooked
+  -jar tools-cook/target/tools-cook-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
+  /path/to/Gothic3_Remake /path/to/Gothic3_Remake/assets/cooked
 ```
 
 Texture cooking expects the ignored native executable:

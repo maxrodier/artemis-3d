@@ -92,7 +92,7 @@ public class CookMain {
     }
 
     public static void main(String[] args) throws Exception {
-        String root = args.length > 0 ? args[0] : System.getProperty("artemis.gothic3.root", System.getenv().getOrDefault("ARTEMIS_GOTHIC3_ROOT", "/var/home/maxime/Data/Gothic3_Remake"));
+        String root = args.length > 0 ? args[0] : System.getProperty("artemis.gothic3.root", System.getenv().getOrDefault("ARTEMIS_GOTHIC3_ROOT", java.nio.file.Path.of(System.getProperty("user.home"), "Data", "Gothic3_Remake").toString()));
         Path out = Path.of(args.length > 1 ? args[1] : root + "/assets/cooked");
         Files.createDirectories(out);
 
@@ -313,7 +313,7 @@ public class CookMain {
             Path dds = texOut.resolve(base + ".dds");
             try {
                 if (!Files.exists(png)) continue;
-                if (Files.exists(dds) && Files.getLastModifiedTime(dds).toMillis() >= Files.getLastModifiedTime(png).toMillis()) continue;
+                if (Files.exists(dds) && Files.getLastModifiedTime(dds).toMillis() >= Files.getLastModifiedTime(png).toMillis() && isBc7Dds(dds)) continue;
             } catch (IOException ignored) {}
             work.add(base);
         }
@@ -352,6 +352,21 @@ public class CookMain {
         }
         System.out.println("[cook] textures done in " + (System.nanoTime() - tt0) / 1_000_000_000.0
             + "s: encoded=" + (done.get() - failed.get()) + " failed=" + failed.get());
+    }
+
+    /** Returns true when an existing cooked DDS is already the runtime's expected BC7_UNORM/DX10 payload. */
+    private static boolean isBc7Dds(Path dds) {
+        byte[] header = new byte[132];
+        try (java.io.InputStream input = Files.newInputStream(dds)) {
+            int read = input.readNBytes(header, 0, header.length);
+            if (read < header.length) return false;
+        } catch (IOException e) {
+            return false;
+        }
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        return buffer.getInt(0) == 0x20534444
+            && buffer.getInt(84) == 0x30315844
+            && buffer.getInt(128) == 98;
     }
 
     // ---------- entity parse: exact copy of GpuWorld.parseEntities semantics ----------

@@ -42,7 +42,7 @@ import ca.artemis.engine.render.vulkan.ShaderProgram;
 public class GpuWorld implements RenderWorld {
 
     public static final String ROOT = System.getProperty("artemis.gothic3.root",
-        System.getenv().getOrDefault("ARTEMIS_GOTHIC3_ROOT", "/var/home/maxime/Data/Gothic3_Remake"));
+        System.getenv().getOrDefault("ARTEMIS_GOTHIC3_ROOT", java.nio.file.Path.of(System.getProperty("user.home"), "Data", "Gothic3_Remake").toString()));
     public static final String ENTITIES_JSON = ROOT + "/manifests/hipoly_entities.json";
     public static final String MESHES_DIR = ROOT + "/decompiled/hipoly/meshes";
     public static final String TEXTURES_DIR = ROOT + "/decompiled/hipoly/textures_src";
