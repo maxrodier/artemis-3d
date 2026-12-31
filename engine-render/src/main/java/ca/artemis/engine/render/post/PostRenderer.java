@@ -1,0 +1,359 @@
+package ca.artemis.engine.render.post;
+
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+import java.nio.LongBuffer;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.VK11;
+import org.lwjgl.vulkan.VkClearValue;
+import org.lwjgl.vulkan.VkCommandBuffer;
+import org.lwjgl.vulkan.VkMemoryBarrier;
+import org.lwjgl.vulkan.VkSubmitInfo;
+
+import ca.artemis.engine.vulkan.api.commands.CommandPool;
+import ca.artemis.engine.vulkan.api.commands.PrimaryCommandBuffer;
+import ca.artemis.engine.vulkan.api.context.VulkanContext;
+import ca.artemis.engine.vulkan.api.context.VulkanDevice;
+import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.engine.vulkan.api.context.VulkanPhysicalDevice;
+import ca.artemis.engine.vulkan.api.debug.GpuProfiler;
+import ca.artemis.engine.vulkan.api.debug.VkDebug;
+import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.engine.vulkan.api.framebuffer.FramebufferObject;
+import ca.artemis.engine.vulkan.api.framebuffer.RenderPass;
+import ca.artemis.engine.vulkan.api.framebuffer.SurfaceSupportDetails;
+import ca.artemis.engine.vulkan.api.memory.VulkanFramebuffer;
+import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.engine.vulkan.api.synchronization.VulkanFence;
+import ca.artemis.engine.vulkan.api.synchronization.VulkanSemaphore;
+import ca.artemis.engine.vulkan.core.ShaderProgram;
+import ca.artemis.engine.render.RenderData;
+import ca.artemis.engine.render.Renderer;
+import ca.artemis.engine.render.RenderingEngine;
+
+/**
+ * HDR post chain replacing the old pass-through UI stage:
+ * bright/downsample -> separable half-resolution blur -> full-resolution
+ * exposure/bloom/ACES/grading composite. The composite output is what the
+ * swapchain pass copies to the screen.
+ */
+public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, PostShaderProgram> {
+
+    private static final float EXPOSURE = floatProperty("artemis.exposure", 6.0f);
+    private static final float BLOOM_STRENGTH = floatProperty("artemis.bloomStrength", 0.30f);
+    private static final float BLOOM_THRESHOLD = floatProperty("artemis.bloomThreshold", 1.0f);
+    private static final float BLOOM_RADIUS = floatProperty("artemis.bloomRadius", 1.0f);
+    private static final float SATURATION = floatProperty("artemis.saturation", 1.05f);
+    private static final boolean POST_ENABLED = Boolean.parseBoolean(System.getProperty("artemis.post", "true"));
+
+    private final Renderer<? extends RenderData, ? extends FramebufferObject, ? extends ShaderProgram> renderSource;
+    private final List<CommandPool> commandPools = new ArrayList<>();
+    private final List<PrimaryCommandBuffer> commandBuffers = new ArrayList<>();
+    private FramebufferObject bloomA;
+    private FramebufferObject bloomB;
+    private FramebufferObject bloomC;
+    private FramebufferObject bloomD;
+
+    public PostRenderer(VulkanContext context,
+            Renderer<? extends RenderData, ? extends FramebufferObject, ? extends ShaderProgram> renderSource) {
+        super(context, renderSource.getSignalSemaphores());
+        this.renderSource = renderSource;
+        createCommandPools(context.getDevice(), context.getPhysicalDevice());
+        createCommandBuffers(context.getDevice());
+        createBloomTargets(context.getDevice(), context.getMemoryAllocator());
+    }
+
+    private static float floatProperty(String name, float fallback) {
+        return Float.parseFloat(System.getProperty(name, Float.toString(fallback)));
+    }
+
+    @Override
+    public void close() throws Exception {
+        VulkanDevice device = context.getDevice();
+        VulkanMemoryAllocator allocator = context.getMemoryAllocator();
+        destroyBloomTargets(device, allocator);
+        super.close();
+    }
+
+    @Override
+    public void regenerate() {
+        destroyBloomTargets(context.getDevice(), context.getMemoryAllocator());
+        super.regenerate();
+        createBloomTargets(context.getDevice(), context.getMemoryAllocator());
+    }
+
+    @Override
+    protected RenderPass createRenderPass() {
+        VulkanDevice device = context.getDevice();
+        return new RenderPass.Builder()
+            .addColorAttachment(new RenderPass.Attachement()
+                .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
+                .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
+                .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                .setStoreOp(VK11.VK_ATTACHMENT_STORE_OP_STORE)
+                .setStencilLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                .setStencilStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                .setInitialLayout(VK11.VK_IMAGE_LAYOUT_UNDEFINED)
+                .setFinalLayout(VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
+            .build(device);
+    }
+
+    @Override
+    protected FramebufferObject createFramebufferObject() {
+        VulkanDevice device = context.getDevice();
+        VulkanMemoryAllocator memoryAllocator = context.getMemoryAllocator();
+        SurfaceSupportDetails surfaceSupportDetails = context.getSurfaceSupportDetails();
+
+        return new FramebufferObject.Builder()
+            .setRenderPass(renderPass)
+            .setWidth(surfaceSupportDetails.getSurfaceExtent().width())
+            .setHeight(surfaceSupportDetails.getSurfaceExtent().height())
+            .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
+            .build(device, memoryAllocator);
+    }
+
+    @Override
+    protected PostShaderProgram createShaderProgram() {
+        VulkanDevice device = context.getDevice();
+        return new PostShaderProgram(context, renderPass);
+    }
+
+    @Override
+    protected void createSynchronizationObjects() {
+        VulkanDevice device = context.getDevice();
+        this.signalSemaphores = new ArrayList<>();
+        this.inFlightFences = new ArrayList<>();
+        for (int i = 0; i < RenderingEngine.MAX_FRAMES_IN_FLIGHT; i++) {
+            signalSemaphores.add(new VulkanSemaphore(device));
+            inFlightFences.add(new VulkanFence(device));
+        }
+    }
+
+    private void createBloomTargets(VulkanDevice device, VulkanMemoryAllocator allocator) {
+        SurfaceSupportDetails surface = context.getSurfaceSupportDetails();
+        int width = Math.max(1, surface.getSurfaceExtent().width() / 2);
+        int height = Math.max(1, surface.getSurfaceExtent().height() / 2);
+        bloomA = createBloomTarget(device, allocator, width, height);
+        bloomB = createBloomTarget(device, allocator, width, height);
+        bloomC = createBloomTarget(device, allocator, Math.max(1, width / 2), Math.max(1, height / 2));
+        bloomD = createBloomTarget(device, allocator, Math.max(1, width / 2), Math.max(1, height / 2));
+    }
+
+    private FramebufferObject createBloomTarget(VulkanDevice device, VulkanMemoryAllocator allocator, int width, int height) {
+        return new FramebufferObject.Builder()
+            .setRenderPass(renderPass)
+            .setWidth(width)
+            .setHeight(height)
+            .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
+            .build(device, allocator);
+    }
+
+    private void destroyBloomTargets(VulkanDevice device, VulkanMemoryAllocator allocator) {
+        if (bloomA != null) bloomA.destroy(device, allocator);
+        if (bloomB != null) bloomB.destroy(device, allocator);
+        if (bloomC != null) bloomC.destroy(device, allocator);
+        if (bloomD != null) bloomD.destroy(device, allocator);
+        bloomA = null;
+        bloomB = null;
+        bloomC = null;
+        bloomD = null;
+    }
+
+    public FramebufferObject getBloomTargetA() {
+        return bloomA;
+    }
+
+    public FramebufferObject getBloomTargetB() {
+        return bloomB;
+    }
+
+    public FramebufferObject getBloomTargetC() {
+        return bloomC;
+    }
+
+    public FramebufferObject getBloomTargetD() {
+        return bloomD;
+    }
+
+    public FramebufferObject getRenderSource() {
+        return renderSource.getFramebufferObject();
+    }
+
+    @Override
+    public void render(MemoryStack stack, VulkanContext context) {
+        LongBuffer pWaitSemaphores = stack.callocLong(1);
+        pWaitSemaphores.put(0, waitSemaphores.get(renderData.getFrameIndex()).getHandle());
+
+        IntBuffer pWaitDstStageMask = stack.callocInt(1);
+        pWaitDstStageMask.put(0, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+
+        LongBuffer pSignalSemaphores = stack.callocLong(1);
+        pSignalSemaphores.put(0, signalSemaphores.get(renderData.getFrameIndex()).getHandle());
+
+        recordCommandBuffer(stack, renderData.getFrameIndex());
+        submitPrimaryCommandBuffer(stack, context, pWaitSemaphores, pWaitDstStageMask, pSignalSemaphores,
+            inFlightFences.get(renderData.getFrameIndex()), renderData.getFrameIndex());
+    }
+
+    private void createCommandPools(VulkanDevice device, VulkanPhysicalDevice physicalDevice) {
+        int queueFamilyIndex = physicalDevice.getQueueFamilies().get(0).getIndex();
+        for (int i = 0; i < RenderingEngine.MAX_FRAMES_IN_FLIGHT; i++) {
+            commandPools.add(new CommandPool(device, queueFamilyIndex, VK11.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT));
+        }
+    }
+
+    private void createCommandBuffers(VulkanDevice device) {
+        for (int i = 0; i < RenderingEngine.MAX_FRAMES_IN_FLIGHT; i++) {
+            commandBuffers.add(new PrimaryCommandBuffer(device, commandPools.get(i)));
+        }
+    }
+
+    private void recordCommandBuffer(MemoryStack stack, int frameIndex) {
+        PrimaryCommandBuffer commandBuffer = commandBuffers.get(frameIndex);
+        VK11.vkResetCommandBuffer(commandBuffer.getCommandBuffer(), 0);
+        commandBuffer.beginRecording(stack, 0);
+
+        GpuProfiler profiler = GpuProfiler.instance();
+        if (profiler != null) {
+            profiler.cmdWriteTimestamp(commandBuffer.getCommandBuffer(), frameIndex, 2, VK11.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+        }
+        VkDebug.beginLabel(commandBuffer.getCommandBuffer(), stack, "post-chain", 0.5f, 0.9f, 0.7f);
+
+        VkClearValue.Buffer clearValues = VkClearValue.calloc(1, stack);
+        clearValues.get(0).color().float32(0, 0.0f);
+        clearValues.get(0).color().float32(1, 0.0f);
+        clearValues.get(0).color().float32(2, 0.0f);
+        clearValues.get(0).color().float32(3, 1.0f);
+
+        VulkanFramebuffer bloomFramebufferA = bloomA.getFramebuffer(frameIndex);
+        VulkanFramebuffer bloomFramebufferB = bloomB.getFramebuffer(frameIndex);
+        int bloomW = bloomFramebufferA.getWidth();
+        int bloomH = bloomFramebufferA.getHeight();
+
+        // 1. bright pass + 2x downsample into bloomA
+        commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferA.getHandle(), bloomW, bloomH,
+            clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+        drawFullscreen(stack, commandBuffer, shaderProgram.getBrightPipeline(), renderData.getBrightSet(frameIndex),
+            BLOOM_THRESHOLD, 0.0f, 0.0f, 0.0f);
+        commandBuffer.endRenderPassCmd();
+        barrier(commandBuffer.getCommandBuffer(), stack,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+
+        // 2. horizontal blur bloomA -> bloomB
+        commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferB.getHandle(), bloomW, bloomH,
+            clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+        drawFullscreen(stack, commandBuffer, shaderProgram.getBlurPipeline(), renderData.getBlurASet(frameIndex),
+            BLOOM_RADIUS / bloomW, 0.0f, 0.0f, 0.0f);
+        commandBuffer.endRenderPassCmd();
+        barrier(commandBuffer.getCommandBuffer(), stack,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT);
+
+        // 3. vertical blur bloomB -> bloomA (final bloom texture)
+        commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferA.getHandle(), bloomW, bloomH,
+            clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+        drawFullscreen(stack, commandBuffer, shaderProgram.getBlurPipeline(), renderData.getBlurBSet(frameIndex),
+            0.0f, BLOOM_RADIUS / bloomH, 0.0f, 0.0f);
+        commandBuffer.endRenderPassCmd();
+        barrier(commandBuffer.getCommandBuffer(), stack,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+
+        VulkanFramebuffer bloomFramebufferC = bloomC.getFramebuffer(frameIndex);
+        VulkanFramebuffer bloomFramebufferD = bloomD.getFramebuffer(frameIndex);
+        int bloomW2 = bloomFramebufferC.getWidth();
+        int bloomH2 = bloomFramebufferC.getHeight();
+
+        // 4. downsample half-res bloom into quarter-res bloomC
+        commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferC.getHandle(), bloomW2, bloomH2,
+            clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+        drawFullscreen(stack, commandBuffer, shaderProgram.getDownsamplePipeline(), renderData.getDownsampleSet(frameIndex),
+            0.0f, 0.0f, 0.0f, 0.0f);
+        commandBuffer.endRenderPassCmd();
+        barrier(commandBuffer.getCommandBuffer(), stack,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+
+        // 5. horizontal blur bloomC -> bloomD
+        commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferD.getHandle(), bloomW2, bloomH2,
+            clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+        drawFullscreen(stack, commandBuffer, shaderProgram.getBlurPipeline(), renderData.getBlurCSet(frameIndex),
+            BLOOM_RADIUS / bloomW2, 0.0f, 0.0f, 0.0f);
+        commandBuffer.endRenderPassCmd();
+        barrier(commandBuffer.getCommandBuffer(), stack,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT);
+
+        // 6. vertical blur bloomD -> bloomC (wide bloom texture)
+        commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferC.getHandle(), bloomW2, bloomH2,
+            clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+        drawFullscreen(stack, commandBuffer, shaderProgram.getBlurPipeline(), renderData.getBlurDSet(frameIndex),
+            0.0f, BLOOM_RADIUS / bloomH2, 0.0f, 0.0f);
+        commandBuffer.endRenderPassCmd();
+        barrier(commandBuffer.getCommandBuffer(), stack,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+
+        // 7. full-resolution composite: scene + narrow/wide bloom, exposure, ACES and simple grading
+        VulkanFramebuffer output = framebufferObject.getFramebuffer(frameIndex);
+        commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), output.getHandle(), output.getWidth(), output.getHeight(),
+            clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+        drawFullscreen(stack, commandBuffer, shaderProgram.getCompositePipeline(), renderData.getCompositeSet(frameIndex),
+            EXPOSURE, BLOOM_STRENGTH, SATURATION, POST_ENABLED ? 1.0f : 0.0f);
+        commandBuffer.endRenderPassCmd();
+
+        if (profiler != null) {
+            profiler.cmdWriteTimestamp(commandBuffer.getCommandBuffer(), frameIndex, 3, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        }
+        VkDebug.endLabel(commandBuffer.getCommandBuffer());
+        commandBuffer.endRecording();
+    }
+
+    private void drawFullscreen(MemoryStack stack, PrimaryCommandBuffer commandBuffer, GraphicsPipeline pipeline,
+            DescriptorSet descriptorSet, float p0, float p1, float p2, float p3) {
+        commandBuffer.bindPipelineCmd(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        commandBuffer.bindVertexBufferCmd(stack, renderData.getQuad().getVertexBuffer());
+        commandBuffer.bindIndexBufferCmd(renderData.getQuad().getIndexBuffer());
+        commandBuffer.bindDescriptorSetsCmd(stack, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.getPipelineLayout(), descriptorSet);
+        FloatBuffer pushConstants = stack.callocFloat(4);
+        pushConstants.put(0, p0).put(1, p1).put(2, p2).put(3, p3);
+        VK11.vkCmdPushConstants(commandBuffer.getCommandBuffer(), pipeline.getPipelineLayout(),
+            VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pushConstants);
+        commandBuffer.drawIndexedCmd(renderData.getQuad().getIndexBuffer().getLenght(), 1);
+    }
+
+    private static void barrier(VkCommandBuffer commandBuffer, MemoryStack stack, int srcStage, int dstStage, int srcAccess, int dstAccess) {
+        VkMemoryBarrier.Buffer memoryBarrier = VkMemoryBarrier.calloc(1, stack)
+            .sType(VK11.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
+            .srcAccessMask(srcAccess)
+            .dstAccessMask(dstAccess);
+        VK11.vkCmdPipelineBarrier(commandBuffer, srcStage, dstStage, 0, memoryBarrier, null, null);
+    }
+
+    private void submitPrimaryCommandBuffer(MemoryStack stack, VulkanContext context, LongBuffer pWaitSemaphores,
+            IntBuffer pWaitDstStageMask, LongBuffer pSignalSemaphores, VulkanFence inFlightFence, int frameIndex) {
+        VkSubmitInfo submitInfo = VkSubmitInfo.calloc(stack);
+        submitInfo.sType(VK11.VK_STRUCTURE_TYPE_SUBMIT_INFO);
+        submitInfo.waitSemaphoreCount(1);
+        submitInfo.pWaitSemaphores(pWaitSemaphores);
+        submitInfo.pWaitDstStageMask(pWaitDstStageMask);
+
+        PointerBuffer pCommandBuffers = stack.callocPointer(1);
+        pCommandBuffers.put(0, commandBuffers.get(frameIndex).getCommandBuffer());
+        submitInfo.pCommandBuffers(pCommandBuffers);
+        submitInfo.pSignalSemaphores(pSignalSemaphores);
+
+        if (VK11.vkQueueSubmit(context.getDevice().getGraphicsQueue(), submitInfo, inFlightFence.getHandle()) != VK11.VK_SUCCESS) {
+            throw new RuntimeException("Failed to submit post command buffer!");
+        }
+    }
+}

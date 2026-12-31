@@ -1,0 +1,287 @@
+package ca.artemis.game.assets;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+
+/** Plain-java regression runner (no JUnit in the offline repo). */
+public class G3PakTests {
+
+    private static int failed, passed;
+
+    private static void check(String name, boolean ok, String detail) {
+        if (ok) passed++; else failed++;
+        System.out.println((ok ? "PASS " : "FAIL ") + name + (ok ? "" : "  " + detail));
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] hash = digest.digest(bytes);
+        StringBuilder out = new StringBuilder(hash.length * 2);
+        for (byte b : hash) out.append(String.format("%02x", b & 0xff));
+        return out.toString();
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path game = Path.of(args.length > 0 ? args[0] : "/var/home/maxime/.steam/steam/steamapps/common/Gothic 3");
+        Path speedtrees = game.resolve("Data/Speedtrees.pak");
+        if (!Files.exists(speedtrees)) {
+            System.out.println("SKIP: original Gothic 3 Data/Speedtrees.pak not found");
+            return;
+        }
+
+        try (G3Pak pak = G3Pak.open(speedtrees)) {
+            check("Speedtrees entry count", pak.size() == 98, "count " + pak.size());
+            G3Pak.Entry entry = pak.entry("Myrtana/G3_Speedtree_Broadleaf_05_Var_01.spt");
+            check("known tree entry exists", entry != null, "missing");
+            if (entry != null) {
+                check("entry reports zlib", entry.compressed() && entry.compression() == 2, "compression " + entry.compression());
+                check("entry uncompressed size", entry.size() == 5473, "size " + entry.size());
+                byte[] bytes = pak.read(entry);
+                check("payload size", bytes.length == 5473, "bytes " + bytes.length);
+                check("payload sha256",
+                    "7235e3a64b839ac13024c716c5b72a7badff0ef3d94cec3fe5155a8b3664d4ef".equals(sha256(bytes)),
+                    sha256(bytes));
+            }
+        }
+
+        Path projects = game.resolve("Data/Projects_compiled.pak");
+        try (G3Pak pak = G3Pak.open(projects)) {
+            check("Projects entry count", pak.size() == 8066, "count " + pak.size());
+            G3Pak.Entry world = pak.entry("G3_World_01/G3_World_01.wrl");
+            check("world file exists", world != null, "missing");
+            if (world != null) {
+                byte[] bytes = pak.read(world);
+                check("world payload exact size", bytes.length == world.size(),
+                    "bytes " + bytes.length + " size " + world.size());
+                check("world payload sha256",
+                    "da352d050ce5c1b67954010d743ba4f8f6a2b4f4043f08c81c8d9480511892c2".equals(sha256(bytes)),
+                    sha256(bytes));
+            }
+        }
+
+        try (G3Vfs vfs = G3Vfs.open(game.resolve("Data"), java.util.List.of("Speedtrees", "_compiledImage"))) {
+            check("selected VFS archives mounted", vfs.archives().size() == 4, "archives " + vfs.archives().size());
+            check("VFS sees speedtree asset", vfs.contains("Myrtana/G3_Speedtree_Broadleaf_05_Var_01.spt"), "missing");
+            byte[] bytes = vfs.read("Myrtana/G3_Speedtree_Broadleaf_05_Var_01.spt");
+            check("VFS payload sha256",
+                "7235e3a64b839ac13024c716c5b72a7badff0ef3d94cec3fe5155a8b3664d4ef".equals(sha256(bytes)),
+                sha256(bytes));
+            byte[] firBytes = vfs.read("Myrtana/G3_Tree_M_DouglasFir_01.spt");
+            ca.artemis.game.world.speedtree.SptRuntimeTree.Built fir =
+                ca.artemis.game.world.speedtree.SptRuntimeTree.build(firBytes, 1);
+            check("runtime speedtree generates geometry", fir.bark.indices.length > 0 && fir.leaves.indices.length > 0,
+                "bark " + fir.bark.indices.length + " leaves " + fir.leaves.indices.length);
+            check("runtime speedtree material names",
+                "G3_SpT_Bark_DouglasFirBark_01_Diffuse_01".equals(fir.barkMaterial)
+                    && "G3_Speedtree_Misc_Composite_02_Diffuse_01_Leafs".equals(fir.leafMaterial),
+                fir.barkMaterial + " / " + fir.leafMaterial);
+            check("image patches override base entries", vfs.overriddenEntries() >= 20, "overrides " + vfs.overriddenEntries());
+            G3Vfs.Asset patchedSky = vfs.asset("animation/g3_human_babe_nakedbody_diffuse_s2.ximg");
+            check("patched sky asset exists", patchedSky != null, "missing");
+            if (patchedSky != null) {
+                String archiveName = patchedSky.archive().path().getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+                check("patched sky comes from newest patch archive", archiveName.equals("_compiledimage.p01"), archiveName);
+            }
+        }
+
+        try (G3Vfs images = G3Vfs.open(game.resolve("Data"), java.util.List.of("_compiledImage"))) {
+            Ximg compressed = Ximg.parse(images.read("sky/sun_01.ximg"));
+            check("ximg compressed dimensions", compressed.width() == 128 && compressed.height() == 128,
+                compressed.width() + "x" + compressed.height());
+            check("ximg compressed format", compressed.format() == Ximg.Format.DXT1, String.valueOf(compressed.format()));
+            check("ximg compressed mip count", compressed.mipCount() == 8, "mips " + compressed.mipCount());
+            check("ximg compressed data start", compressed.dataStart() == 87, "start " + compressed.dataStart());
+            check("ximg compressed payload size", compressed.mipPayloadSize() == 10936, "size " + compressed.mipPayloadSize());
+            check("ximg compressed mip0 size", compressed.levels().get(0).length() == 8192,
+                "size " + compressed.levels().get(0).length());
+            byte[] payload = new byte[compressed.mipPayloadSize()];
+            compressed.copyMipPayload(payload, 0);
+            check("ximg compressed payload sha256",
+                "cb2dcdac23bd8d0bafd4d02562960794b885a14b20683bb324aa759d35c1e842".equals(sha256(payload)),
+                sha256(payload));
+
+            Ximg raw = Ximg.parse(images.read("_Intern/Vegetaion_AlphaDisolve.ximg"));
+            check("ximg raw format", raw.format() == Ximg.Format.A8R8G8B8, String.valueOf(raw.format()));
+            check("ximg raw mip0 exact payload", raw.mipCount() == 1 && raw.mipBytes(0).length == 256 * 256 * 4,
+                "mips " + raw.mipCount() + " len " + raw.mipBytes(0).length);
+            check("ximg raw payload sha256",
+                "5b7a43d51e22ce5543f40fd0f05904956c2cde9e2876527954d791057142d992".equals(sha256(raw.mipBytes(0))),
+                sha256(raw.mipBytes(0)));
+        }
+
+        try (G3Vfs meshes = G3Vfs.open(game.resolve("Data"), java.util.List.of("_compiledMesh"))) {
+            Xcmsh crystal = Xcmsh.parse(meshes.read("G3_Objects_Myrtana_Misc_01/G3_Object_Crystal_02.xcmsh"));
+            check("xcmsh parses to end", crystal.endOffset() == meshes.read("G3_Objects_Myrtana_Misc_01/G3_Object_Crystal_02.xcmsh").length,
+                "end " + crystal.endOffset());
+            check("xcmsh triangle count matches Adanos", crystal.triangleCount() == 553,
+                "triangles " + crystal.triangleCount());
+            check("xcmsh has vertices and material", crystal.vertexCount() > 0 &&
+                crystal.elements().get(0).materialName().toLowerCase(java.util.Locale.ROOT).endsWith(".xshmat"),
+                "vertices " + crystal.vertexCount() + " material " + crystal.elements().get(0).materialName());
+            int indexed = 0;
+            for (Xcmsh.MeshElement element : crystal.elements()) {
+                int[] indices = element.indices();
+                float[] positions = element.positions();
+                if (indices != null && positions != null) {
+                    int max = 0;
+                    for (int index : indices) max = Math.max(max, index);
+                    if (max < element.vertexCount()) indexed++;
+                }
+            }
+            check("xcmsh indices reference local vertices", indexed == crystal.elements().size(),
+                indexed + "/" + crystal.elements().size());
+
+            Xcmsh landscape = Xcmsh.parse(meshes.read("G3_Myrtana_Landscape_01/LOD/G3_Myrtana_Landscape_Cell_142.xcmsh"));
+            check("genome xcmsh landscape element count", landscape.elements().size() == 4,
+                "elements " + landscape.elements().size());
+            check("genome xcmsh landscape grass material",
+                "G3_Nature_Ground_Grass_01_A.xshmat".equals(landscape.elements().get(0).materialName()),
+                landscape.elements().get(0).materialName());
+            float[] landscapeBounds = landscape.elements().get(0).boundingBox();
+            check("genome xcmsh landscape bounds", Math.abs(landscapeBounds[0] + 115827.2f) < 0.1f
+                && Math.abs(landscapeBounds[3] + 98968.35f) < 0.1f,
+                landscapeBounds[0] + ".." + landscapeBounds[3]);
+
+            byte[] lodBytes = meshes.read("G3_Myrtana_City_Ardea_01/G3_Myrtana_Ardea_House_2_Story_01.xlmsh");
+            Xlmsh lod = Xlmsh.parse(lodBytes);
+            check("xlmsh parses exact descriptor", lod.endOffset() == lodBytes.length,
+                "end " + lod.endOffset() + " length " + lodBytes.length);
+            check("xlmsh lod count", lod.lodResources().size() == 2, "lods " + lod.lodResources().size());
+            check("xlmsh lod0 resource", "G3_Myrtana_Ardea_House_2_Story_01.xcmsh".equals(lod.lod0Resource()),
+                lod.lod0Resource());
+            check("xlmsh lod1 resource", "G3_Myrtana_Ardea_House_2_Story_01_LOD1.xcmsh".equals(lod.lodResources().get(1)),
+                lod.lodResources().get(1));
+        }
+
+        try (G3Vfs projectNodes = G3Vfs.open(game.resolve("Data"), java.util.List.of("Projects_compiled"))) {
+            String nodeName = "G3_World_01/Myrtana/Ardea_City/G3_Myrtana_01_Ardea_Dynamic_Objects_01/G3_Myrtana_01_Ardea_Dynamic_Objects_01_SHyb.node";
+            byte[] nodeBytes = projectNodes.read(nodeName);
+            G3Node node = G3Node.parse(nodeBytes);
+            check("node entity count", node.entities().size() == 185, "entities " + node.entities().size());
+            // Adanos reports exactly 106 rendered object rows for this exact source path.
+            check("node mesh entity count matches Adanos", node.meshEntityCount() == 106,
+                "mesh entities " + node.meshEntityCount());
+            G3Node.Entity bench = null;
+            for (G3Node.Entity entity : node.entities()) {
+                if ("G3_Object_Interact_Bench_01".equals(entity.name()) && entity.meshResource() != null) {
+                    bench = entity;
+                    break;
+                }
+            }
+            check("bench visual entity found", bench != null, "missing");
+            if (bench != null) {
+                check("bench mesh resource", bench.meshResource().toLowerCase(java.util.Locale.ROOT).endsWith("g3_object_interact_bench_01.xcmsh"),
+                    bench.meshResource());
+                check("bench world x matches Adanos", Math.abs(bench.worldX() - 90547.8f) < 0.05f, "x " + bench.worldX());
+                check("bench world y matches Adanos", Math.abs(bench.worldY() - 5080.17f) < 0.05f, "y " + bench.worldY());
+                check("bench world z matches Adanos", Math.abs(bench.worldZ() + 11881.9f) < 0.05f, "z " + bench.worldZ());
+            }
+            check("node parse reaches child-table end", node.endOffset() <= nodeBytes.length && node.endOffset() > 191000,
+                "end " + node.endOffset() + " length " + nodeBytes.length);
+
+            byte[] sectorBytes = projectNodes.read("G3_World_01/SysDyn_{9A103CC2-4190-4DB3-9618-0419E5445AAD}/G3_World_01_x-105000y0z-15000_CStat.node");
+            G3Node sector = G3Node.parse(sectorBytes);
+            check("sector entity count", sector.entities().size() == 64, "entities " + sector.entities().size());
+            check("sector mesh entity count", sector.meshEntityCount() == 4, "meshes " + sector.meshEntityCount());
+            check("sector speedtree count matches Adanos", sector.speedTreeEntityCount() == 57, "speedtrees " + sector.speedTreeEntityCount());
+            check("sector render resource count matches Adanos", sector.renderResourceEntityCount() == 61,
+                "render resources " + sector.renderResourceEntityCount());
+            G3Node.Entity firstTree = null;
+            for (G3Node.Entity entity : sector.entities()) {
+                if (entity.speedTreeResource() != null) { firstTree = entity; break; }
+            }
+            check("sector first speedtree found", firstTree != null, "missing");
+            if (firstTree != null) {
+                check("first speedtree resource", "G3_Tree_M_DouglasFir_01.spt".equals(firstTree.speedTreeResource()), firstTree.speedTreeResource());
+                check("first speedtree x matches Adanos", Math.abs(firstTree.worldX() + 109974.21f) < 0.05f, "x " + firstTree.worldX());
+                check("first speedtree y matches Adanos", Math.abs(firstTree.worldY() - 17506.28f) < 0.05f, "y " + firstTree.worldY());
+                check("first speedtree z matches Adanos", Math.abs(firstTree.worldZ() + 11219.254f) < 0.05f, "z " + firstTree.worldZ());
+            }
+
+            byte[] vegNodeBytes = projectNodes.read("G3_World_01/SysDyn_{9A103CC2-4190-4DB3-9618-0419E5445AAD}/G3_World_01_x95000y0z-15000_CStat.node");
+            G3Node vegNode = G3Node.parse(vegNodeBytes);
+            G3Vegetation vegetation = null;
+            for (G3Node.Entity entity : vegNode.entities()) {
+                for (G3Node.PropertySet set : entity.propertySets()) {
+                    if ("eCVegetation_PS".equals(set.className()) && set.classPayload() != null) {
+                        vegetation = G3Vegetation.parse(set.classPayload(), vegNode.stringtable());
+                        break;
+                    }
+                }
+                if (vegetation != null) break;
+            }
+            check("vegetation property payload found", vegetation != null, "missing");
+            if (vegetation != null) {
+                check("vegetation archetype count", vegetation.meshes().size() == 28, "meshes " + vegetation.meshes().size());
+                check("vegetation placement count", vegetation.placements().size() == 2302, "placements " + vegetation.placements().size());
+                check("vegetation first texture", "G3_Nature_Plant_Herbs_Composit_01_Diffuse_S1.dds".equals(vegetation.meshes().get(0).diffuseTexture()),
+                    vegetation.meshes().get(0).diffuseTexture());
+                check("vegetation first placement sector position", Math.abs(vegetation.placements().get(0).x() - 90426.91f) < 0.05f
+                    && Math.abs(vegetation.placements().get(0).z() + 19599.846f) < 0.05f,
+                    vegetation.placements().get(0).x() + "," + vegetation.placements().get(0).z());
+            }
+
+            byte[] compiledBytes = projectNodes.read("G3_World_01/Myrtana/_Level/G3_Myrtana_01_Levelmesh_01/G3_Myrtana_Landscape_02_SpG.node");
+            G3Node compiled = G3Node.parse(compiledBytes);
+            check("compiled node entity count", compiled.entities().size() == 286, "entities " + compiled.entities().size());
+            check("compiled node mesh count", compiled.meshEntityCount() == 177, "meshes " + compiled.meshEntityCount());
+            check("compiled node parses to end", compiled.endOffset() == compiledBytes.length,
+                "end " + compiled.endOffset() + " length " + compiledBytes.length);
+        }
+
+        try (G3Vfs materials = G3Vfs.open(game.resolve("Data"), java.util.List.of("_compiledMaterial"))) {
+            Xshmat wood = Xshmat.parse(materials.read("G3_Architecture_Wood_04_A.xshmat"));
+            check("wood material shader class", "eCShaderDefault".equals(wood.shaderClass()), wood.shaderClass());
+            check("wood material object end", wood.endOffset() == 1327, "end " + wood.endOffset());
+            check("wood material blend normal", wood.blendMode() == 0, "blend " + wood.blendMode());
+            check("wood material specular enabled", wood.enableSpecular(), "disabled");
+            check("wood diffuse texture", "G3_Architecture_Wood_04_Diffuse_01.tga".equals(wood.diffuseTexture()), wood.diffuseTexture());
+            check("wood normal texture", "G3_Architecture_Wood_04_Normal_02.tga".equals(wood.normalTexture()), wood.normalTexture());
+            check("wood diffuse compiled-image name", "g3_architecture_wood_04_diffuse_01".equals(Xshmat.compiledImageName(wood.diffuseTexture())),
+                Xshmat.compiledImageName(wood.diffuseTexture()));
+
+            Xshmat crystal = Xshmat.parse(materials.read("G3_Nature_Crystal_Green_01_A.xshmat"));
+            check("crystal material object end", crystal.endOffset() == 1180, "end " + crystal.endOffset());
+            check("crystal brighten blend", crystal.blendMode() == 7, "blend " + crystal.blendMode());
+            check("crystal diffuse texture", "G3_Special_Lightstreak_02_Diffuse_01.tga".equals(crystal.diffuseTexture()), crystal.diffuseTexture());
+            check("crystal self-illumination texture", "G3_Special_Lightstreak_02_Diffuse_01.tga".equals(crystal.textureByRole().get("selfIllumination")),
+                crystal.textureByRole().get("selfIllumination"));
+            check("crystal constant specular role", crystal.constantByRole().containsKey("specular"), crystal.constantByRole().keySet().toString());
+
+            Xshmat wall = Xshmat.parse(materials.read("G3_Nature_Wall_Stone_01_B.xshmat"));
+            check("blend-graph diffuse texture", "G3_Nature_Wall_Stone_07_Diffuse_02.tga".equals(wall.diffuseTexture()),
+                wall.diffuseTexture());
+            Xshmat.DiffuseGraph wallGraph = wall.diffuseGraph();
+            check("wall diffuse graph is vertex-alpha blend", wallGraph.supported && wallGraph.vertexAlphaBlend,
+                "supported " + wallGraph.supported + " blend " + wallGraph.vertexAlphaBlend);
+            check("wall diffuse graph branches", wallGraph.first.colorTexture.endsWith("G3_Nature_Wall_Stone_07_Diffuse_02.tga")
+                && wallGraph.second.colorTexture.endsWith("G3_Nature_Wall_Stone_01_Diffuse_01.tga"),
+                wallGraph.first.colorTexture + " / " + wallGraph.second.colorTexture);
+
+            Xshmat grass = Xshmat.parse(materials.read("G3_Nature_Ground_Grass_01_A.xshmat"));
+            Xshmat.DiffuseGraph grassGraph = grass.diffuseGraph();
+            check("grass diffuse graph supported", grassGraph.supported && !grassGraph.vertexAlphaBlend,
+                "supported " + grassGraph.supported + " blend " + grassGraph.vertexAlphaBlend);
+            check("grass detail multiply branch", grassGraph.first.detailTexture != null
+                && grassGraph.first.detailTexture.endsWith("G3_Misc_Detailmap_01_Diffuse_01.tga"),
+                String.valueOf(grassGraph.first.detailTexture));
+            check("grass original texcoord scales", Math.abs(grassGraph.first.colorScale - 0.1428f) < 0.00001f
+                && Math.abs(grassGraph.first.detailScale - 0.025f) < 0.00001f,
+                grassGraph.first.colorScale + "/" + grassGraph.first.detailScale);
+
+            Xshmat city = Xshmat.parse(materials.read("G3_Architecture_Ground_City_04_A.xshmat"));
+            Xshmat.DiffuseGraph cityGraph = city.diffuseGraph();
+            check("city terrain diffuse graph is detail blend", cityGraph.supported && cityGraph.vertexAlphaBlend
+                && cityGraph.first.detailTexture != null && cityGraph.second.detailTexture != null,
+                "supported " + cityGraph.supported + " blend " + cityGraph.vertexAlphaBlend);
+
+            Xshmat direct = Xshmat.parse(materials.read("G3_Objects_Desert_Stuff_V_07_A.xshmat"));
+            check("direct xshmat diffuse texture", "G3_Objects_Desert_Stuff_V_07_Diffuse_01.tga".equals(direct.diffuseTexture()),
+                direct.diffuseTexture());
+        }
+
+        System.out.println(passed + " passed, " + failed + " failed");
+        if (failed > 0) System.exit(1);
+    }
+}

@@ -1,0 +1,1053 @@
+package ca.artemis.game.world;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+import org.lwjgl.util.vma.Vma;
+import org.lwjgl.vulkan.VK11;
+
+import static ca.artemis.game.world.GpuUploader.toByteBuffer;
+
+import ca.artemis.engine.render.RenderConfig;
+import ca.artemis.engine.vulkan.api.context.VulkanDevice;
+import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.engine.vulkan.api.memory.VulkanSampler;
+import ca.artemis.game.assets.G3Node;
+import ca.artemis.game.assets.G3Vegetation;
+import ca.artemis.game.assets.G3Vfs;
+import ca.artemis.game.assets.Xcmsh;
+import ca.artemis.game.assets.Ximg;
+import ca.artemis.game.assets.Xlmsh;
+import ca.artemis.game.assets.Xshmat;
+import ca.artemis.game.world.speedtree.SptRuntimeTree;
+
+/**
+ * Loads world/prop geometry directly from the original Gothic 3 archives.
+ * No intermediate mesh or image bake is involved: .node files provide placements,
+ * .xcmsh files provide geometry, .xshmat selects .ximg diffuse data, and the
+ * original compressed mip payload is uploaded as the matching Vulkan BC format.
+ */
+public class OriginalWorldLoader {
+
+    public static final Path DEFAULT_DATA_DIR = Path.of(
+        System.getProperty("artemis.originalData", "/var/home/maxime/.steam/steam/steamapps/common/Gothic 3/Data"));
+
+    private static final float CENTER_X_CM = Float.parseFloat(System.getProperty("artemis.originalCenterX", "91000"));
+    private static final float CENTER_Y_CM = Float.parseFloat(System.getProperty("artemis.originalCenterY", "5300"));
+    private static final float CENTER_Z_CM = Float.parseFloat(System.getProperty("artemis.originalCenterZ", "-11500"));
+    private static final int RADIUS_SECTORS = Integer.getInteger("artemis.originalRadiusSectors", 1);
+    private static final boolean MESH_WORLD_BASIS = !"legacy".equals(System.getProperty("artemis.meshBasis", "world"));
+    private static final boolean LOAD_VEGETATION = Boolean.parseBoolean(System.getProperty("artemis.originalVegetation", "true"));
+    private static final boolean LOAD_SPEEDTREES = Boolean.parseBoolean(System.getProperty("artemis.originalSpeedTrees", "true"));
+
+    private final VulkanMemoryAllocator allocator;
+    private final GpuUploader uploader;
+    private final WorldTextures textures;
+    private final WorldMaterials mats;
+    private final List<MeshSet> meshSets;
+    private final VulkanDevice device;
+
+    public float centerX, centerY, centerZ;
+    public float worldSize = 1000f;
+    public int totalInstances;
+    public VulkanSampler sampler;
+
+    public OriginalWorldLoader(VulkanDevice device, VulkanMemoryAllocator allocator, GpuUploader uploader,
+            WorldTextures textures, WorldMaterials mats, List<MeshSet> meshSets) {
+        this.device = device;
+        this.allocator = allocator;
+        this.uploader = uploader;
+        this.textures = textures;
+        this.mats = mats;
+        this.meshSets = meshSets;
+    }
+
+    public void load() {
+        long t0 = System.nanoTime();
+        System.out.println("[original] scanning Gothic archives in " + DEFAULT_DATA_DIR);
+        try (G3Vfs vfs = G3Vfs.open(DEFAULT_DATA_DIR, List.of(
+                "Projects_compiled", "_compiledMesh", "_compiledMaterial", "_compiledImage", "Speedtrees"))) {
+            AssetLocator meshLocator = new AssetLocator(vfs, ".xcmsh");
+            AssetLocator lodMeshLocator = new AssetLocator(vfs, ".xlmsh");
+            AssetLocator materialLocator = new AssetLocator(vfs, ".xshmat");
+            AssetLocator imageLocator = new AssetLocator(vfs, ".ximg");
+            AssetLocator speedTreeLocator = new AssetLocator(vfs, ".spt");
+
+            Scan scan = scanPlacements(vfs, lodMeshLocator);
+            System.out.println("[original] scan: nodes=" + scan.parsedNodes + "/" + scan.candidateNodes
+                + " xcmsh placements=" + scan.totalXcmshPlacements
+                + " uniqueMeshes=" + scan.instancesByMesh.size()
+                + " skippedSpeedTrees=" + scan.speedTreePlacements
+                + " skippedOther=" + scan.otherResourcePlacements
+                + " vegetationPlacements=" + scan.vegetationPlacements
+                + " uniqueVegMeshes=" + scan.instancesByVegMesh.size()
+                + " vegParseFailures=" + scan.vegetationParseFailures);
+            int landscapeMeshes = 0, landscapeInstances = 0;
+            for (Map.Entry<String, List<float[]>> entry : scan.instancesByMesh.entrySet()) {
+                if (entry.getKey().contains("landscape")) {
+                    landscapeMeshes++;
+                    landscapeInstances += entry.getValue().size();
+                }
+            }
+            System.out.println("[original] landscape scan: meshes=" + landscapeMeshes + " placements=" + landscapeInstances);
+
+            String treeDump = System.getProperty("artemis.dumpTreePlacements");
+            if (treeDump != null && !treeDump.isEmpty()) {
+                try {
+                    java.nio.file.Files.write(Path.of(treeDump), scan.treePlacementDump);
+                    System.out.println("[original] tree placement dump: " + scan.treePlacementDump.size() + " rows -> " + treeDump);
+                } catch (IOException e) {
+                    System.out.println("[original] tree placement dump failed: " + e.getMessage());
+                }
+            }
+
+            createBaseMaterials();
+            loadGeometryAndMaterials(vfs, scan, meshLocator, materialLocator, imageLocator, speedTreeLocator);
+
+            centerAt(CENTER_X_CM, CENTER_Y_CM, CENTER_Z_CM);
+            worldSize = (RADIUS_SECTORS * 2 + 1) * 100f;
+            uploader.flushUploads();
+            System.out.println("[original] load done in " + (System.nanoTime() - t0) / 1_000_000_000.0
+                + "s: meshSets=" + meshSets.size() + " instances=" + totalInstances
+                + " materials=" + mats.materials.size());
+        } catch (Exception e) {
+            throw new RuntimeException("original Gothic asset load failed", e);
+        }
+    }
+
+    private void centerAt(float x, float y, float z) {
+        float[] identityG3 = new float[] {1,0,0, 0,1,0, 0,0,1, x,y,z};
+        float[] render = G3Transforms.instanceMatrix(identityG3);
+        centerX = render[12];
+        centerY = render[13];
+        centerZ = render[14];
+    }
+
+    private static final class VegMeshData {
+        final String diffuseTexture;
+        final float[] positions;
+        final float[] normals;
+        final float[] uvs;
+        final int[] indices;
+
+        VegMeshData(G3Vegetation.Mesh mesh) {
+            diffuseTexture = mesh.diffuseTexture();
+            positions = mesh.positions();
+            normals = mesh.normals();
+            uvs = mesh.uvs();
+            indices = mesh.indices();
+        }
+    }
+
+    private static final class Scan {
+        final Map<String, List<float[]>> instancesByMesh = new LinkedHashMap<>();
+        final Map<String, String> resourceByMeshKey = new HashMap<>();
+        final Map<String, List<float[]>> instancesByVegMesh = new LinkedHashMap<>();
+        final Map<String, VegMeshData> vegMeshByKey = new LinkedHashMap<>();
+        final Map<String, List<float[]>> instancesByTree = new LinkedHashMap<>();
+        final Map<String, String> resourceByTreeKey = new HashMap<>();
+        final List<String> treePlacementDump = new ArrayList<>();
+        int candidateNodes, parsedNodes, totalXcmshPlacements, speedTreePlacements, otherResourcePlacements;
+        int vegetationPlacements, vegetationParseFailures;
+    }
+
+    private Scan scanPlacements(G3Vfs vfs, AssetLocator lodMeshLocator) throws IOException {
+        Scan scan = new Scan();
+        int baseX = sectorCenter(CENTER_X_CM);
+        int baseZ = sectorCenter(CENTER_Z_CM);
+        int sectorSpan = RADIUS_SECTORS * 10_000;
+        float dynamicRange = (RADIUS_SECTORS + 0.75f) * 10_000f;
+
+        for (Map.Entry<String, G3Vfs.Asset> assetEntry : vfs.assets().entrySet()) {
+            String key = assetEntry.getKey();
+            if (!key.endsWith(".node")) continue;
+            String filename = basename(key);
+            boolean sector = filename.endsWith("_cstat.node");
+            boolean dynamic = filename.endsWith("_shyb.node");
+            if (!sector && !dynamic) continue;
+            scan.candidateNodes++;
+            boolean detailSector = !sector || sectorInRange(filename, baseX, baseZ, sectorSpan);
+            // Landscape cells are large, sparse and stored in only some sector files.
+            // Parse a wider sector ring for them without importing all of that ring's
+            // vegetation, trees and small clutter.
+            boolean landscapeSector = sector && sectorInRange(filename, baseX, baseZ, sectorSpan + 20_000);
+            // Trees get a widened sector ring too: a static sector whose centre sits
+            // outside the scan window can still overlap it with its edge content.
+            // Per-entity range filtering below decides actual inclusion, so parsing
+            // the wider ring is safe.
+            boolean treeSector = sector && sectorInRange(filename, baseX, baseZ, sectorSpan + 10_000);
+            if (!detailSector && !landscapeSector && !treeSector) continue;
+
+            G3Node node;
+            try {
+                node = G3Node.parse(vfs.read(assetEntry.getValue().name()));
+            } catch (Exception e) {
+                System.out.println("[original] node parse failed " + key + ": " + e.getMessage());
+                continue;
+            }
+            scan.parsedNodes++;
+
+            for (G3Node.Entity entity : node.entities()) {
+                if (!entity.enabled() || !entity.renderingEnabled()) continue;
+                if (detailSector && LOAD_VEGETATION) scanVegetation(scan, node, entity);
+                String resource = entity.renderResource();
+                if (resource == null || resource.isEmpty()) continue;
+                String lowerResource = resource.toLowerCase(Locale.ROOT).replace('\\', '/');
+                if (lowerResource.endsWith(".spt")) {
+                    if ((!detailSector && !treeSector) || !LOAD_SPEEDTREES) continue;
+                    scan.speedTreePlacements++;
+                    // Per-entity window filter for every tree, static or dynamic:
+                    // widened-ring sectors contribute only their overlapping content.
+                    {
+                        float dx = entity.worldX() - CENTER_X_CM;
+                        float dz = entity.worldZ() - CENTER_Z_CM;
+                        if (Math.max(Math.abs(dx), Math.abs(dz)) > dynamicRange) continue;
+                    }
+                    float[] renderMatrix = G3Transforms.instanceMatrix(matrix12(entity.worldMatrix()));
+                    String treeKey = meshKey(resource);
+                    scan.instancesByTree.computeIfAbsent(treeKey, k -> new ArrayList<>()).add(renderMatrix);
+                    scan.resourceByTreeKey.putIfAbsent(treeKey, resource);
+                    scan.treePlacementDump.add(basename(resource).toLowerCase(Locale.ROOT)
+                        + "\t" + entity.worldX() + "\t" + entity.worldY() + "\t" + entity.worldZ());
+                    continue;
+                }
+                if (lowerResource.endsWith(".xlmsh")) {
+                    // xlmsh is an eCResourceMeshLoD_PS descriptor. Parse its ordered
+                    // lod list and use entry 0 (full detail) for this first ingestion
+                    // slice; explicit distance-dependent LOD selection comes later.
+                    String lodPath = lodMeshLocator.find(resource);
+                    if (lodPath == null) continue;
+                    Xlmsh lodMesh = Xlmsh.parse(vfs.read(lodPath));
+                    if (lodMesh.lod0Resource() == null) continue;
+                    resource = lodMesh.lod0Resource();
+                    lowerResource = resource.toLowerCase(Locale.ROOT).replace('\\', '/');
+                }
+                if (!lowerResource.endsWith(".xcmsh")) {
+                    scan.otherResourcePlacements++;
+                    continue;
+                }
+                boolean landscape = lowerResource.contains("_landscape_cell_");
+                if (!detailSector && !landscape) continue;
+                if (dynamic) {
+                    float dx = entity.worldX() - CENTER_X_CM;
+                    float dz = entity.worldZ() - CENTER_Z_CM;
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) > dynamicRange) continue;
+                }
+
+                float[] matrix12 = matrix12(entity.worldMatrix());
+                float[] renderMatrix = landscape || MESH_WORLD_BASIS
+                    ? G3Transforms.worldBakedMatrix(matrix12)
+                    : G3Transforms.instanceMatrix(matrix12);
+                String meshKey = meshKey(resource);
+                scan.instancesByMesh.computeIfAbsent(meshKey, k -> new ArrayList<>()).add(renderMatrix);
+                scan.resourceByMeshKey.putIfAbsent(meshKey, resource);
+                scan.totalXcmshPlacements++;
+            }
+        }
+        return scan;
+    }
+
+    private void scanVegetation(Scan scan, G3Node node, G3Node.Entity entity) {
+        for (G3Node.PropertySet propertySet : entity.propertySets()) {
+            if (!"eCVegetation_PS".equals(propertySet.className()) || propertySet.classPayload() == null) continue;
+            try {
+                G3Vegetation vegetation = G3Vegetation.parse(propertySet.classPayload(), node.stringtable());
+                Map<Integer, String> meshKeys = new HashMap<>();
+                for (G3Vegetation.Mesh mesh : vegetation.meshes()) {
+                    // Embedded vegetation meshes repeat verbatim in every sector. A
+                    // content key deduplicates them without rebaking or altering the
+                    // original vertex/index streams.
+                    String key = mesh.diffuseTexture() + "|" + mesh.vertexCount() + "|" + mesh.indices().length
+                        + "|" + Arrays.hashCode(mesh.positions()) + "|" + Arrays.hashCode(mesh.indices());
+                    scan.vegMeshByKey.putIfAbsent(key, new VegMeshData(mesh));
+                    meshKeys.put((mesh.type() << 16) | mesh.index(), key);
+                }
+                for (G3Vegetation.Placement placement : vegetation.placements()) {
+                    String key = meshKeys.get((placement.meshType() << 16) | placement.meshIndex());
+                    if (key == null) continue;
+                    float[] renderMatrix = G3Transforms.instanceMatrix(vegetationMatrix(placement));
+                    scan.instancesByVegMesh.computeIfAbsent(key, k -> new ArrayList<>()).add(renderMatrix);
+                    scan.vegetationPlacements++;
+                }
+            } catch (Exception e) {
+                scan.vegetationParseFailures++;
+                System.out.println("[original] vegetation parse failed in " + entity.name() + ": " + e.getMessage());
+            }
+        }
+    }
+
+    private static float[] vegetationMatrix(G3Vegetation.Placement placement) {
+        float x = placement.qx(), y = placement.qy(), z = placement.qz(), w = placement.qw();
+        float length = (float)Math.sqrt(x*x + y*y + z*z + w*w);
+        if (length > 0f) { x /= length; y /= length; z /= length; w /= length; }
+        float sw = placement.scaleWidth(), sh = placement.scaleHeight();
+        return new float[] {
+            (1f - 2f * (z*z + y*y)) * sw,
+            (2f * x*y + 2f * z*w) * sw,
+            (2f * x*z - 2f * y*w) * sw,
+            (2f * x*y - 2f * z*w) * sh,
+            (1f - 2f * (x*x + z*z)) * sh,
+            (2f * y*z + 2f * x*w) * sh,
+            (2f * x*z + 2f * y*w) * sw,
+            (2f * y*z - 2f * x*w) * sw,
+            (1f - 2f * (x*x + y*y)) * sw,
+            placement.x(), placement.y(), placement.z()
+        };
+    }
+
+    private void createBaseMaterials() {
+        ByteBuffer fallbackBuf = ByteBuffer.wrap(new byte[]{(byte)160,(byte)160,(byte)160,(byte)255});
+        Material fallback = textures.uploadTextureData("__fallback__", 1, 1, fallbackBuf);
+        mats.add(fallback);
+        mats.materialIndex.put("__fallback__", 0);
+
+        ByteBuffer waterBuf = ByteBuffer.wrap(new byte[]{(byte)128,(byte)128,(byte)255,(byte)255});
+        Material water = textures.uploadTextureData("__water__", 1, 1, waterBuf);
+        mats.add(water);
+        mats.waterMaterialIndex = mats.materials.size() - 1;
+
+        Material invisible = textures.uploadTextureData("__invisible__", 1, 1, ByteBuffer.wrap(new byte[]{0, 0, 0, 0}));
+        invisible.maskRef = 0.5f;
+        mats.add(invisible);
+        mats.invisibleMaterialIndex = mats.materials.size() - 1;
+    }
+
+    private void loadGeometryAndMaterials(G3Vfs vfs, Scan scan, AssetLocator meshLocator,
+            AssetLocator materialLocator, AssetLocator imageLocator, AssetLocator speedTreeLocator) throws IOException {
+        sampler = new VulkanSampler.Builder().setMaxLod(32)
+            .setAddressModeU(VK11.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT)
+            .setAddressModeV(VK11.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT)
+            .build(device);
+        Map<String, GpuMesh> geometryByKey = new LinkedHashMap<>();
+        java.util.Set<String> materialNames = new java.util.LinkedHashSet<>();
+        int meshIndex = 0;
+        for (Map.Entry<String, List<float[]>> entry : scan.instancesByMesh.entrySet()) {
+            String meshKey = entry.getKey();
+            String resource = scan.resourceByMeshKey.get(meshKey);
+            String meshPath = meshLocator.find(resource);
+            if (meshPath == null) {
+                System.out.println("[original] mesh not found: " + resource);
+                continue;
+            }
+            try {
+                Xcmsh mesh = Xcmsh.parse(vfs.read(meshPath));
+                GpuMesh gpuMesh = uploadXcmsh(mesh);
+                if (gpuMesh != null) {
+                    geometryByKey.put(meshKey, gpuMesh);
+                    for (String materialName : gpuMesh.rangeMaterialName) materialNames.add(materialName);
+                }
+            } catch (Exception e) {
+                System.out.println("[original] mesh load failed " + meshPath + ": " + e.getMessage());
+            }
+            if (++meshIndex % 100 == 0) {
+                System.out.println("[original] meshes " + meshIndex + "/" + scan.instancesByMesh.size());
+                uploader.flushUploads();
+            }
+        }
+        for (Map.Entry<String, VegMeshData> entry : scan.vegMeshByKey.entrySet()) {
+            if (!scan.instancesByVegMesh.containsKey(entry.getKey())) continue;
+            try {
+                GpuMesh gpuMesh = uploadVegetationMesh(entry.getValue());
+                if (gpuMesh != null) {
+                    geometryByKey.put("veg:" + entry.getKey(), gpuMesh);
+                    for (String materialName : gpuMesh.rangeMaterialName) materialNames.add(materialName);
+                }
+            } catch (Exception e) {
+                System.out.println("[original] vegetation mesh load failed " + entry.getKey() + ": " + e.getMessage());
+            }
+        }
+        int treeMeshes = 0, treeFailures = 0;
+        Map<String, GpuMesh[]> treeLevelsByKey = new LinkedHashMap<>();
+        Map<String, SptRuntimeTree.Built[]> treeBuiltByKey = new LinkedHashMap<>();
+        Map<String, Integer> treeMeshCountByKey = new HashMap<>();
+        for (Map.Entry<String, List<float[]>> entry : scan.instancesByTree.entrySet()) {
+            String resource = scan.resourceByTreeKey.get(entry.getKey());
+            String treePath = speedTreeLocator.find(resource);
+            if (treePath == null) {
+                treeFailures++;
+                System.out.println("[original] speedtree not found: " + resource);
+                continue;
+            }
+            try {
+                SptRuntimeTree.Built[] built = SptRuntimeTree.buildLevels(vfs.read(treePath), 1200);
+                GpuMesh[] levels = new GpuMesh[built.length];
+                for (int l = 0; l < built.length; l++) {
+                    levels[l] = uploadSpeedTree(built[l]);
+                    if (levels[l] == null) { levels = java.util.Arrays.copyOf(levels, l); break; }
+                    for (String materialName : levels[l].rangeMaterialName) materialNames.add(materialName);
+                }
+                if (levels.length > 0) {
+                    geometryByKey.put("tree:" + entry.getKey(), levels[0]);
+                    treeLevelsByKey.put(entry.getKey(), levels);
+                    treeBuiltByKey.put(entry.getKey(), java.util.Arrays.copyOf(built, levels.length));
+                    treeMeshes++;
+                }
+            } catch (Exception e) {
+                treeFailures++;
+                System.out.println("[original] speedtree load failed " + treePath + ": " + e.getMessage());
+            }
+        }
+        System.out.println("[original] speedtrees generated=" + treeMeshes + " failed=" + treeFailures);
+        uploader.flushUploads();
+
+        uploadOriginalMaterials(vfs, materialNames, materialLocator, imageLocator);
+        bakeTreeCards(vfs, treeBuiltByKey, treeLevelsByKey, treeMeshCountByKey, materialLocator, imageLocator);
+        uploader.flushUploads();
+
+        float minX=Float.MAX_VALUE, minY=Float.MAX_VALUE, minZ=Float.MAX_VALUE;
+        float maxX=-Float.MAX_VALUE, maxY=-Float.MAX_VALUE, maxZ=-Float.MAX_VALUE;
+        for (Map.Entry<String, List<float[]>> entry : scan.instancesByMesh.entrySet()) {
+            GpuMesh gpuMesh = geometryByKey.get(entry.getKey());
+            if (gpuMesh == null) continue;
+            MeshSet meshSet = new MeshSet();
+            meshSet.lod0 = gpuMesh;
+            meshSet.instanceCount = entry.getValue().size();
+            meshSet.instances = buildInstanceData(entry.getValue(), gpuMesh);
+            resolveMaterials(gpuMesh);
+            for (int r = 0; r < gpuMesh.rangeMaterial.length; r++) {
+                Material material = mats.materials.get(gpuMesh.rangeMaterial[r]);
+                if (material.blend || (RenderConfig.DEFERRED && gpuMesh.rangeMaterial[r] == mats.waterMaterialIndex)) meshSet.hasBlend = true;
+                else meshSet.hasOpaque = true;
+            }
+            totalInstances += meshSet.instanceCount;
+            meshSets.add(meshSet);
+            for (int i = 0; i < meshSet.instanceCount; i++) {
+                int d = i * 20;
+                minX=Math.min(minX,meshSet.instances[d+12]); maxX=Math.max(maxX,meshSet.instances[d+12]);
+                minY=Math.min(minY,meshSet.instances[d+13]); maxY=Math.max(maxY,meshSet.instances[d+13]);
+                minZ=Math.min(minZ,meshSet.instances[d+14]); maxZ=Math.max(maxZ,meshSet.instances[d+14]);
+            }
+        }
+        for (Map.Entry<String, List<float[]>> entry : scan.instancesByVegMesh.entrySet()) {
+            GpuMesh gpuMesh = geometryByKey.get("veg:" + entry.getKey());
+            if (gpuMesh == null) continue;
+            MeshSet meshSet = new MeshSet();
+            meshSet.lod0 = gpuMesh;
+            meshSet.instanceCount = entry.getValue().size();
+            meshSet.instances = buildInstanceData(entry.getValue(), gpuMesh);
+            resolveMaterials(gpuMesh);
+            meshSet.hasOpaque = true;
+            totalInstances += meshSet.instanceCount;
+            meshSets.add(meshSet);
+            for (int i = 0; i < meshSet.instanceCount; i++) {
+                int d = i * 20;
+                minX=Math.min(minX,meshSet.instances[d+12]); maxX=Math.max(maxX,meshSet.instances[d+12]);
+                minY=Math.min(minY,meshSet.instances[d+13]); maxY=Math.max(maxY,meshSet.instances[d+13]);
+                minZ=Math.min(minZ,meshSet.instances[d+14]); maxZ=Math.max(maxZ,meshSet.instances[d+14]);
+            }
+        }
+        for (Map.Entry<String, List<float[]>> entry : scan.instancesByTree.entrySet()) {
+            GpuMesh gpuMesh = geometryByKey.get("tree:" + entry.getKey());
+            if (gpuMesh == null) continue;
+            MeshSet meshSet = new MeshSet();
+            meshSet.lod0 = gpuMesh;
+            meshSet.instanceCount = entry.getValue().size();
+            meshSet.instances = buildInstanceData(entry.getValue(), gpuMesh);
+            GpuMesh[] levels = treeLevelsByKey.get(entry.getKey());
+            if (levels.length > 1) {
+                meshSet.treeLevels = levels;
+                meshSet.treeMeshCount = treeMeshCountByKey.getOrDefault(entry.getKey(), levels.length);
+                meshSet.treeState = new byte[meshSet.instanceCount];
+                java.util.Arrays.fill(meshSet.treeState, (byte) -1);
+                meshSet.treeFadeFrom = new byte[meshSet.instanceCount];
+                java.util.Arrays.fill(meshSet.treeFadeFrom, (byte) -1);
+                meshSet.treeFadeStart = new float[meshSet.instanceCount];
+                meshSet.treeSeen = new float[meshSet.instanceCount];
+                java.util.Arrays.fill(meshSet.treeSeen, -1f);
+            }
+            for (GpuMesh level : levels) {
+                resolveMaterials(level);
+                for (int r = 0; r < level.rangeMaterial.length; r++) {
+                    Material material = mats.materials.get(level.rangeMaterial[r]);
+                    if (material.blend) meshSet.hasBlend = true;
+                    else meshSet.hasOpaque = true;
+                }
+            }
+            totalInstances += meshSet.instanceCount;
+            meshSets.add(meshSet);
+            for (int i = 0; i < meshSet.instanceCount; i++) {
+                int d = i * 20;
+                minX=Math.min(minX,meshSet.instances[d+12]); maxX=Math.max(maxX,meshSet.instances[d+12]);
+                minY=Math.min(minY,meshSet.instances[d+13]); maxY=Math.max(maxY,meshSet.instances[d+13]);
+                minZ=Math.min(minZ,meshSet.instances[d+14]); maxZ=Math.max(maxZ,meshSet.instances[d+14]);
+            }
+        }
+        if (totalInstances > 0) {
+            System.out.println("[original] placement bounds render=(" + minX + ".." + maxX + ", "
+                + minY + ".." + maxY + ", " + minZ + ".." + maxZ + ")");
+        }
+    }
+
+    /**
+     * Adanos-style tree impostor: bake an 8-view cylindrical atlas from the chosen source mesh
+     * level and append a 4-vertex card mesh as the last entry of the tree's level array.
+     * -Dartemis.treeCards=0 disables; -Dartemis.treeCardSource=last|0 picks the bake source.
+     */
+    private void bakeTreeCards(G3Vfs vfs, Map<String, SptRuntimeTree.Built[]> builtByKey, Map<String, GpuMesh[]> levelsByKey,
+            Map<String, Integer> meshCountByKey, AssetLocator materialLocator, AssetLocator imageLocator) {
+        if (System.getProperty("artemis.exactTrees") == null || "0".equals(System.getProperty("artemis.treeCards"))) return;
+        boolean sourceLast = !"0".equals(System.getProperty("artemis.treeCardSource", "last"));
+        Map<String, ca.artemis.game.assets.XimgDecoder> texCache = new HashMap<>();
+        int baked = 0;
+        long t0 = System.nanoTime();
+        for (Map.Entry<String, SptRuntimeTree.Built[]> entry : builtByKey.entrySet()) {
+            try {
+                SptRuntimeTree.Built[] built = entry.getValue();
+                SptRuntimeTree.Built full = built[0];
+                SptRuntimeTree.Built source = sourceLast ? built[built.length - 1] : full;
+                String[] names = {full.barkMaterial, full.leafMaterial, full.frondMaterial};
+                // card extents always come from the full-detail tree
+                SptRuntimeTree.Part[] fullParts = {full.bark, full.leaves, full.fronds};
+                SptRuntimeTree.Part[] srcParts = {source.bark, source.leaves, source.fronds};
+                boolean[] leafFlag = {false, true, false};
+                float[] ext = ca.artemis.game.world.speedtree.TreeImpostorBaker.extents(fullParts, leafFlag);
+                java.util.List<ca.artemis.game.world.speedtree.TreeImpostorBaker.Range> ranges = new ArrayList<>();
+                for (int p = 0; p < 3; p++) {
+                    if (srcParts[p].positions.length == 0 || srcParts[p].indices.length == 0) continue;
+                    ca.artemis.game.world.speedtree.TreeImpostorBaker.Range r = new ca.artemis.game.world.speedtree.TreeImpostorBaker.Range();
+                    r.part = srcParts[p];
+                    r.leaf = p == 1;
+                    String name = names[p];
+                    if (name != null && !name.isEmpty()) {
+                        ca.artemis.game.assets.XimgDecoder tex = texCache.computeIfAbsent(name, n -> cpuDiffuse(vfs, n, materialLocator, imageLocator));
+                        if (tex != null) { r.texture = tex.argb; r.texW = tex.width; r.texH = tex.height; }
+                        Integer mi = mats.materialIndex.get(name.toLowerCase(Locale.ROOT));
+                        if (mi != null) r.alphaRef = mats.materials.get(mi).maskRef;
+                    }
+                    ranges.add(r);
+                }
+                var result = ca.artemis.game.world.speedtree.TreeImpostorBaker.bake(
+                    ranges.toArray(new ca.artemis.game.world.speedtree.TreeImpostorBaker.Range[0]), ext[0], ext[1], ext[2]);
+                if (System.getProperty("artemis.dumpTreeCards") != null) {
+                    java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(
+                        ca.artemis.game.world.speedtree.TreeImpostorBaker.ATLAS_W, ca.artemis.game.world.speedtree.TreeImpostorBaker.ATLAS_H,
+                        java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                    img.setRGB(0, 0, img.getWidth(), img.getHeight(), result.argb, 0, img.getWidth());
+                    java.nio.file.Path dir = Path.of(System.getProperty("artemis.dumpTreeCards"));
+                    java.nio.file.Files.createDirectories(dir);
+                    javax.imageio.ImageIO.write(img, "png", dir.resolve(entry.getKey().replaceAll("[^A-Za-z0-9_.-]", "_") + ".png").toFile());
+                }
+                ByteBuffer rgba = org.lwjgl.system.MemoryUtil.memAlloc(result.argb.length * 4);
+                try {
+                    for (int px : result.argb) {
+                        rgba.put((byte) ((px >> 16) & 0xFF)).put((byte) ((px >> 8) & 0xFF)).put((byte) (px & 0xFF)).put((byte) ((px >> 24) & 0xFF));
+                    }
+                    rgba.flip();
+                    String cardName = "treecard:" + entry.getKey();
+                    Material mat = textures.uploadTextureData(cardName, ca.artemis.game.world.speedtree.TreeImpostorBaker.ATLAS_W,
+                        ca.artemis.game.world.speedtree.TreeImpostorBaker.ATLAS_H, rgba, VK11.VK_FORMAT_R8G8B8A8_SRGB, 4);
+                    mat.maskRef = 0.5f;
+                    mats.materialIndex.put(cardName.toLowerCase(Locale.ROOT), mats.materials.size());
+                    mats.add(mat);
+                    GpuMesh[] old = levelsByKey.get(entry.getKey());
+                    GpuMesh[] withCard = java.util.Arrays.copyOf(old, old.length + 1);
+                    withCard[old.length] = uploadTreeCard(result.halfWidth, result.halfHeight, result.centerY, cardName);
+                    meshCountByKey.put(entry.getKey(), old.length);
+                    levelsByKey.put(entry.getKey(), withCard);
+                    baked++;
+                } finally {
+                    org.lwjgl.system.MemoryUtil.memFree(rgba);
+                }
+            } catch (Exception e) {
+                System.out.println("[original] tree card bake failed " + entry.getKey() + ": " + e);
+            }
+        }
+        System.out.printf("[original] tree impostor cards baked=%d in %.0f ms (source=%s)%n", baked, (System.nanoTime() - t0) / 1e6, sourceLast ? "last mesh LOD" : "LOD0");
+    }
+
+    private ca.artemis.game.assets.XimgDecoder cpuDiffuse(G3Vfs vfs, String materialName, AssetLocator materialLocator, AssetLocator imageLocator) {
+        try {
+            String materialPath = materialLocator.find(materialName);
+            if (materialPath == null) return null;
+            Xshmat xshmat = Xshmat.parse(vfs.read(materialPath));
+            Xshmat.DiffuseGraph graph = xshmat.diffuseGraph();
+            String diffuse = graph.supported && graph.first != null ? graph.first.colorTexture : xshmat.diffuseTexture();
+            String imagePath = imageLocator.findImage(diffuse);
+            if (imagePath == null) return null;
+            return ca.artemis.game.assets.XimgDecoder.decode(Ximg.parse(vfs.read(imagePath)));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Vertical card quad: pos = (right, up, 0) offsets, normal = local card centre, uv = atlas tile coords. */
+    private GpuMesh uploadTreeCard(float halfW, float halfH, float centerY, String materialName) {
+        float[] vertices = new float[4 * 12];
+        float[][] corners = {{-1, 1, 0, 1}, {1, 1, 1, 1}, {1, -1, 1, 0}, {-1, -1, 0, 0}};
+        for (int v = 0; v < 4; v++) {
+            int o = v * 12;
+            vertices[o] = corners[v][0] * halfW;
+            vertices[o + 1] = corners[v][1] * halfH;
+            vertices[o + 3] = 0f; vertices[o + 4] = centerY; vertices[o + 5] = 0f;
+            vertices[o + 6] = corners[v][2]; vertices[o + 7] = corners[v][3];
+            vertices[o + 8] = 1f;
+        }
+        int[] indices = {0, 1, 2, 0, 2, 3};
+        GpuMesh gpuMesh = new GpuMesh();
+        gpuMesh.vertexBuffer = new VulkanBuffer.Builder()
+            .setLength(4).setSize(48)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .build(allocator);
+        uploader.queueUpload(gpuMesh.vertexBuffer, toByteBuffer(vertices));
+        gpuMesh.indexBuffer = new VulkanBuffer.Builder()
+            .setLength(6).setSize(4)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .build(allocator);
+        uploader.queueUpload(gpuMesh.indexBuffer, toByteBuffer(indices));
+        gpuMesh.rangeFirst = new int[] {0};
+        gpuMesh.rangeCount = new int[] {6};
+        gpuMesh.rangeMaterialName = new String[] {materialName};
+        gpuMesh.rangeMaterial = new int[1];
+        gpuMesh.boundsCenter = new float[] {0f, centerY, 0f};
+        gpuMesh.boundsRadius = (float) Math.hypot(halfW, halfH);
+        return gpuMesh;
+    }
+
+    private void uploadOriginalMaterials(G3Vfs vfs, java.util.Set<String> materialNames,
+            AssetLocator materialLocator, AssetLocator imageLocator) {
+        int uploaded = 0, missing = 0;
+        for (String materialName : materialNames) {
+            String key = materialName.toLowerCase(Locale.ROOT);
+            if (mats.materialIndex.containsKey(key)) continue;
+            try {
+                if (materialName.startsWith("vegtexture:")) {
+                    String textureName = materialName.substring("vegtexture:".length());
+                    String imagePath = imageLocator.findImage(textureName);
+                    if (imagePath == null) throw new IOException("vegetation diffuse ximg not found: " + textureName);
+                    Ximg ximg = Ximg.parse(vfs.read(imagePath));
+                    Material material = textures.uploadTextureXimg(materialName, ximg);
+                    // Gothic's painted vegetation uses the diffuse alpha channel as
+                    // leaf/card coverage rather than specular payload. Preserve it as
+                    // alpha-tested coverage until the exact vegetation shader path is ported.
+                    material.maskRef = 100f / 255f;
+                    material.graphMode = 16 | 32;
+                    mats.materialIndex.put(key, mats.materials.size());
+                    mats.add(material);
+                    uploaded++;
+                    continue;
+                }
+                String materialPath = materialLocator.find(materialName);
+                if (materialPath == null) throw new IOException("material not found");
+                Xshmat xshmat = Xshmat.parse(vfs.read(materialPath));
+                String lowerName = materialName.toLowerCase(Locale.ROOT);
+                if (System.getProperty("artemis.dumpMaterials") != null && (lowerName.contains("fall") || lowerName.contains("water") || lowerName.contains("river") || lowerName.contains("foam"))) System.out.println("[mat] " + materialName + " shader=" + xshmat.shaderClass() + " blend=" + xshmat.blendMode() + " diffuse=" + xshmat.diffuseTexture());
+                boolean isWater = "eCShaderWater".equalsIgnoreCase(xshmat.shaderClass())
+                    || ((lowerName.contains("water") || lowerName.contains("rivermesh"))
+                        && !lowerName.contains("fall") && !lowerName.contains("lily") && !lowerName.contains("plant"));
+                if (isWater) {
+                    mats.materialIndex.put(key, lowerName.contains("depth") ? mats.invisibleMaterialIndex : mats.waterMaterialIndex);
+                    continue;
+                }
+                Xshmat.DiffuseGraph graph = xshmat.diffuseGraph();
+                String diffuse = graph.supported && graph.first != null ? graph.first.colorTexture : xshmat.diffuseTexture();
+                String imagePath = imageLocator.findImage(diffuse);
+                if (imagePath == null) throw new IOException("diffuse ximg not found: " + diffuse);
+                Ximg ximg = Ximg.parse(vfs.read(imagePath));
+                Material material = textures.uploadTextureXimg(materialName, ximg);
+                material.graphMode = 8;
+                if ("eCShaderLeaf".equals(xshmat.shaderClass()) || lowerName.contains("speedtree") || lowerName.startsWith("g3_spt_")) {
+                    material.graphMode |= 16;
+                }
+                if (lowerName.endsWith("_leafs")) {
+                    // 64: exact SpeedTree leaves (Adanos tree-local axes); 128: legacy cards (view-matrix right/up)
+                    material.graphMode |= System.getProperty("artemis.exactTrees") != null ? 64 : 128;
+                }
+                if (graph.supported && graph.first != null) {
+                    material.graphMode |= 8 | graph.shaderMode();
+                    material.uvScales[0] = graph.first.colorScale;
+                    material.uvScales[1] = graph.first.detailScale;
+                    material.uvScales[2] = graph.second.colorScale;
+                    material.uvScales[3] = graph.second.detailScale;
+                    attachGraphTexture(vfs, imageLocator, material, 2, graph.first.detailTexture, diffuse, materialName + "#detailA");
+                    if (graph.vertexAlphaBlend) {
+                        attachGraphTexture(vfs, imageLocator, material, 3, graph.second.colorTexture, diffuse, materialName + "#colorB");
+                        attachGraphTexture(vfs, imageLocator, material, 4, graph.second.detailTexture, diffuse, materialName + "#detailB");
+                    }
+                }
+                if (xshmat.blendMode() == 1) {
+                    // A zero original MaskReference means D3D alpha-test > 0. Use a
+                    // tiny positive reference rather than treating zero as "disabled".
+                    material.maskRef = xshmat.maskReference() == 0 ? 100f / 255f : xshmat.maskReference() / 255f;
+                }
+                if (xshmat.blendMode() == 2 || xshmat.blendMode() == 4 || xshmat.blendMode() == 5) material.blend = true;
+                if (xshmat.blendMode() == 7) { // 'brighten' (waterfalls): additive in G3; drawn as a scrolling translucent veil in the forward pass
+                    material.blend = true;
+                    material.graphMode |= 256;
+                }
+                mats.materialIndex.put(key, mats.materials.size());
+                mats.add(material);
+                uploaded++;
+            } catch (Exception e) {
+                mats.materialIndex.put(key, 0);
+                missing++;
+                System.out.println("[original] material fallback " + materialName + ": " + e.getMessage());
+            }
+        }
+        System.out.println("[original] materials uploaded=" + uploaded + " fallback=" + missing);
+    }
+
+    private void attachGraphTexture(G3Vfs vfs, AssetLocator imageLocator, Material target, int slot,
+            String texturePath, String primaryTexturePath, String logicalName) throws IOException {
+        if (texturePath == null || texturePath.isEmpty()) return;
+        String key = Xshmat.compiledImageName(texturePath);
+        if (key != null && key.equals(Xshmat.compiledImageName(primaryTexturePath))) return; // primary view already correct
+        String imagePath = imageLocator.findImage(texturePath);
+        if (imagePath == null) throw new IOException("diffuse graph ximg not found: " + texturePath);
+        Material extra = textures.uploadTextureXimg(logicalName, Ximg.parse(vfs.read(imagePath)));
+        if (slot == 2) {
+            target.image2 = extra.image;
+            target.view2 = extra.view;
+        } else if (slot == 3) {
+            target.image3 = extra.image;
+            target.view3 = extra.view;
+        } else if (slot == 4) {
+            target.image4 = extra.image;
+            target.view4 = extra.view;
+        }
+    }
+
+    private GpuMesh uploadSpeedTree(SptRuntimeTree.Built tree) throws IOException {
+        SptRuntimeTree.Part[] parts = new SptRuntimeTree.Part[] {tree.bark, tree.leaves, tree.fronds};
+        String[] materials = new String[] {tree.barkMaterial, tree.leafMaterial, tree.frondMaterial};
+        int vertexCount = 0, indexCount = 0, rangeCount = 0;
+        for (SptRuntimeTree.Part part : parts) {
+            if (part.positions.length == 0 || part.indices.length == 0) continue;
+            vertexCount += part.positions.length / 3;
+            indexCount += part.indices.length;
+            rangeCount++;
+        }
+        if (vertexCount == 0 || indexCount == 0) return null;
+        float[] vertices = new float[vertexCount * 12];
+        int[] indices = new int[indexCount];
+        int[] rangeFirst = new int[rangeCount];
+        int[] rangeIndexCount = new int[rangeCount];
+        String[] rangeMaterialName = new String[rangeCount];
+        int vertexBase = 0, indexCursor = 0, range = 0;
+        for (int p = 0; p < parts.length; p++) {
+            SptRuntimeTree.Part part = parts[p];
+            if (part.positions.length == 0 || part.indices.length == 0) continue;
+            int count = part.positions.length / 3;
+            for (int v = 0; v < count; v++) {
+                int src = v * 3;
+                int dst = (vertexBase + v) * 12;
+                vertices[dst] = part.positions[src];
+                vertices[dst + 1] = part.positions[src + 1];
+                vertices[dst + 2] = part.positions[src + 2];
+                vertices[dst + 3] = part.normals[src];
+                vertices[dst + 4] = part.normals[src + 1];
+                vertices[dst + 5] = part.normals[src + 2];
+                vertices[dst + 6] = part.uvs[v * 2];
+                vertices[dst + 7] = part.uvs[v * 2 + 1];
+                vertices[dst + 8] = part.shades[v];
+                if (p == 1) { // SpeedTree leaf cards: original center used by the camera-facing vertex shader
+                    vertices[dst + 9] = part.centers[src];
+                    vertices[dst + 10] = part.centers[src + 1];
+                    vertices[dst + 11] = part.centers[src + 2];
+                } else {
+                    vertices[dst + 9] = 0f;
+                    vertices[dst + 10] = 0f;
+                    vertices[dst + 11] = 1f;
+                }
+            }
+            rangeFirst[range] = indexCursor;
+            rangeIndexCount[range] = part.indices.length;
+            rangeMaterialName[range] = materials[p] == null || materials[p].isEmpty() ? "__fallback__" : materials[p];
+            for (int i = 0; i < part.indices.length; i++) indices[indexCursor + i] = vertexBase + part.indices[i];
+            indexCursor += part.indices.length;
+            vertexBase += count;
+            range++;
+        }
+        GpuMesh gpuMesh = new GpuMesh();
+        gpuMesh.vertexBuffer = new VulkanBuffer.Builder()
+            .setLength(vertexCount).setSize(48)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .build(allocator);
+        uploader.queueUpload(gpuMesh.vertexBuffer, toByteBuffer(vertices));
+        gpuMesh.indexBuffer = new VulkanBuffer.Builder()
+            .setLength(indexCount).setSize(4)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .build(allocator);
+        uploader.queueUpload(gpuMesh.indexBuffer, toByteBuffer(indices));
+        gpuMesh.rangeFirst = rangeFirst;
+        gpuMesh.rangeCount = rangeIndexCount;
+        gpuMesh.rangeMaterialName = rangeMaterialName;
+        gpuMesh.rangeMaterial = new int[rangeCount];
+        computeBounds(vertices, gpuMesh);
+        return gpuMesh;
+    }
+
+    private GpuMesh uploadVegetationMesh(VegMeshData mesh) throws IOException {
+        int vertexCount = mesh.positions.length / 3;
+        int indexCount = mesh.indices.length;
+        if (vertexCount == 0 || indexCount == 0) return null;
+        float[] vertices = new float[vertexCount * 12];
+        for (int v = 0; v < vertexCount; v++) {
+            int src = v * 3;
+            int dst = v * 12;
+            vertices[dst] = mesh.positions[src];
+            vertices[dst + 1] = mesh.positions[src + 1];
+            vertices[dst + 2] = mesh.positions[src + 2];
+            if (mesh.normals.length >= src + 3) {
+                vertices[dst + 3] = mesh.normals[src];
+                vertices[dst + 4] = mesh.normals[src + 1];
+                vertices[dst + 5] = mesh.normals[src + 2];
+            } else {
+                vertices[dst + 3] = 0f; vertices[dst + 4] = 1f; vertices[dst + 5] = 0f;
+            }
+            if (mesh.uvs.length >= v * 2 + 2) {
+                vertices[dst + 6] = mesh.uvs[v * 2];
+                vertices[dst + 7] = mesh.uvs[v * 2 + 1];
+            }
+            // Painted-vegetation tint is stored per placement rather than per vertex.
+            // The existing instance stream has no tint channel yet, so keep neutral.
+            vertices[dst + 8] = 1f;
+            vertices[dst + 9] = 0f;
+            vertices[dst + 10] = 0f;
+            vertices[dst + 11] = 1f;
+        }
+
+        GpuMesh gpuMesh = new GpuMesh();
+        gpuMesh.vertexBuffer = new VulkanBuffer.Builder()
+            .setLength(vertexCount).setSize(48)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .build(allocator);
+        uploader.queueUpload(gpuMesh.vertexBuffer, toByteBuffer(vertices));
+        gpuMesh.indexBuffer = new VulkanBuffer.Builder()
+            .setLength(indexCount).setSize(4)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .build(allocator);
+        uploader.queueUpload(gpuMesh.indexBuffer, toByteBuffer(mesh.indices));
+        gpuMesh.rangeFirst = new int[] {0};
+        gpuMesh.rangeCount = new int[] {indexCount};
+        gpuMesh.rangeMaterialName = new String[] {"vegtexture:" + mesh.diffuseTexture};
+        gpuMesh.rangeMaterial = new int[1];
+        computeBounds(vertices, gpuMesh);
+        return gpuMesh;
+    }
+
+    private GpuMesh uploadXcmsh(Xcmsh mesh) throws IOException {
+        int vertexCount = 0, indexCount = 0, rangeCount = 0;
+        for (Xcmsh.MeshElement element : mesh.elements()) {
+            float[] positions = element.positions();
+            int[] faces = element.indices();
+            if (positions == null || faces == null || faces.length == 0) continue;
+            vertexCount += element.vertexCount();
+            indexCount += faces.length;
+            rangeCount++;
+        }
+        if (vertexCount == 0 || indexCount == 0) return null;
+
+        float[] vertices = new float[vertexCount * 12];
+        int[] indices = new int[indexCount];
+        int[] rangeFirst = new int[rangeCount];
+        int[] rangeIndexCount = new int[rangeCount];
+        String[] rangeMaterialName = new String[rangeCount];
+        int vertexBase = 0, indexCursor = 0, range = 0;
+        for (Xcmsh.MeshElement element : mesh.elements()) {
+            float[] positions = element.positions();
+            int[] faces = element.indices();
+            if (positions == null || faces == null || faces.length == 0) continue;
+            float[] normals = element.normals();
+            int[] diffuse = element.diffuseColors();
+            Xcmsh.StreamArray bakedStream = element.stream(5);
+            int[] baked = bakedStream == null ? null : bakedStream.ints();
+            boolean bakedValid = false;
+            if (baked != null) {
+                for (int color : baked) if (color != 0) { bakedValid = true; break; }
+            }
+            float[] texcoords = element.texCoords();
+            int count = element.vertexCount();
+            for (int v = 0; v < count; v++) {
+                int src = v * 3;
+                int dst = (vertexBase + v) * 12;
+                vertices[dst] = positions[src];
+                vertices[dst + 1] = positions[src + 1];
+                vertices[dst + 2] = positions[src + 2];
+                if (normals != null && normals.length >= src + 3) {
+                    vertices[dst + 3] = normals[src];
+                    vertices[dst + 4] = normals[src + 1];
+                    vertices[dst + 5] = normals[src + 2];
+                } else {
+                    vertices[dst + 3] = 0f; vertices[dst + 4] = 1f; vertices[dst + 5] = 0f;
+                }
+                if (texcoords != null && texcoords.length >= v * 2 + 2) {
+                    vertices[dst + 6] = texcoords[v * 2];
+                    vertices[dst + 7] = 1f - texcoords[v * 2 + 1];
+                }
+                // Adanos derives vertex shade from stream-4 (COLOR0) alpha. The
+                // same value is also the terrain diffuse-graph branch weight.
+                // Stream 5 remains parsed for analysis, but Adanos's standard
+                // world lighting path does not use it as baked RGB/AO.
+                vertices[dst + 8] = diffuse != null && v < diffuse.length ? (diffuse[v] >>> 24) / 255f : 1f;
+                vertices[dst + 9] = 0f;
+                vertices[dst + 10] = 0f;
+                vertices[dst + 11] = bakedValid && v < baked.length ? (baked[v] >>> 24) / 255f : 1f;
+            }
+            rangeFirst[range] = indexCursor;
+            rangeIndexCount[range] = faces.length;
+            rangeMaterialName[range] = element.materialName() == null || element.materialName().isEmpty()
+                ? "__fallback__" : element.materialName();
+            for (int i = 0; i < faces.length; i++) indices[indexCursor + i] = vertexBase + faces[i];
+            indexCursor += faces.length;
+            vertexBase += count;
+            range++;
+        }
+
+        GpuMesh gpuMesh = new GpuMesh();
+        gpuMesh.vertexBuffer = new VulkanBuffer.Builder()
+            .setLength(vertexCount).setSize(48)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .build(allocator);
+        uploader.queueUpload(gpuMesh.vertexBuffer, toByteBuffer(vertices));
+        gpuMesh.indexBuffer = new VulkanBuffer.Builder()
+            .setLength(indexCount).setSize(4)
+            .setBufferUsage(VK11.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            .setMemoryUsage(Vma.VMA_MEMORY_USAGE_GPU_ONLY)
+            .build(allocator);
+        uploader.queueUpload(gpuMesh.indexBuffer, toByteBuffer(indices));
+        gpuMesh.rangeFirst = rangeFirst;
+        gpuMesh.rangeCount = rangeIndexCount;
+        gpuMesh.rangeMaterialName = rangeMaterialName;
+        gpuMesh.rangeMaterial = new int[rangeCount];
+        computeBounds(vertices, gpuMesh);
+        return gpuMesh;
+    }
+
+    private static void computeBounds(float[] vertices, GpuMesh mesh) {
+        float minX=Float.MAX_VALUE, minY=Float.MAX_VALUE, minZ=Float.MAX_VALUE;
+        float maxX=-Float.MAX_VALUE, maxY=-Float.MAX_VALUE, maxZ=-Float.MAX_VALUE;
+        for (int i = 0; i < vertices.length; i += 12) {
+            minX=Math.min(minX,vertices[i]); maxX=Math.max(maxX,vertices[i]);
+            minY=Math.min(minY,vertices[i+1]); maxY=Math.max(maxY,vertices[i+1]);
+            minZ=Math.min(minZ,vertices[i+2]); maxZ=Math.max(maxZ,vertices[i+2]);
+        }
+        mesh.boundsCenter = new float[]{(minX+maxX)/2, (minY+maxY)/2, (minZ+maxZ)/2};
+        float dx=maxX-minX, dy=maxY-minY, dz=maxZ-minZ;
+        mesh.boundsRadius = (float) Math.sqrt(dx*dx+dy*dy+dz*dz) / 2;
+    }
+
+    private static float[] buildInstanceData(List<float[]> matrices, GpuMesh lod0) {
+        float cx = lod0.boundsCenter[0], cy = lod0.boundsCenter[1], cz = lod0.boundsCenter[2];
+        float r = lod0.boundsRadius;
+        float[] data = new float[matrices.size() * 20];
+        for (int i = 0; i < matrices.size(); i++) {
+            float[] m = matrices.get(i);
+            int d = i * 20;
+            System.arraycopy(m, 0, data, d, 16);
+            data[d+16] = m[0]*cx + m[4]*cy + m[8]*cz + m[12];
+            data[d+17] = m[1]*cx + m[5]*cy + m[9]*cz + m[13];
+            data[d+18] = m[2]*cx + m[6]*cy + m[10]*cz + m[14];
+            float sx = m[0]*m[0] + m[1]*m[1] + m[2]*m[2];
+            float sy = m[4]*m[4] + m[5]*m[5] + m[6]*m[6];
+            float sz = m[8]*m[8] + m[9]*m[9] + m[10]*m[10];
+            data[d+19] = r * (float) Math.sqrt(Math.max(sx, Math.max(sy, sz)));
+        }
+        return data;
+    }
+
+    private void resolveMaterials(GpuMesh mesh) {
+        for (int i = 0; i < mesh.rangeMaterialName.length; i++) {
+            Integer index = mats.materialIndex.get(mesh.rangeMaterialName[i].toLowerCase(Locale.ROOT));
+            mesh.rangeMaterial[i] = index != null ? index : 0;
+        }
+    }
+
+    private static float[] matrix12(float[] matrix) {
+        float[] m12 = new float[12];
+        if (matrix != null && matrix.length >= 16) {
+            m12[0]=matrix[0]; m12[1]=matrix[1]; m12[2]=matrix[2];
+            m12[3]=matrix[4]; m12[4]=matrix[5]; m12[5]=matrix[6];
+            m12[6]=matrix[8]; m12[7]=matrix[9]; m12[8]=matrix[10];
+            m12[9]=matrix[12]; m12[10]=matrix[13]; m12[11]=matrix[14];
+        }
+        return m12;
+    }
+
+    private static String meshKey(String resource) {
+        String base = basename(resource.replace('\\', '/').toLowerCase(Locale.ROOT));
+        int dot = base.lastIndexOf('.');
+        return dot > 0 ? base.substring(0, dot) : base;
+    }
+
+    private static String basename(String path) {
+        int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return slash >= 0 ? path.substring(slash + 1) : path;
+    }
+
+    private static int sectorCenter(float v) {
+        return Math.floorDiv((int) Math.floor(v), 10_000) * 10_000 + 5_000;
+    }
+
+    private static boolean sectorInRange(String filename, int baseX, int baseZ, int span) {
+        try {
+            int xi = filename.indexOf("_x") + 2;
+            int yi = filename.indexOf("y0z", xi);
+            int zi = yi + 3;
+            int end = filename.indexOf("_cstat", zi);
+            int x = Integer.parseInt(filename.substring(xi, yi));
+            int z = Integer.parseInt(filename.substring(zi, end));
+            return Math.max(Math.abs(x - baseX), Math.abs(z - baseZ)) <= span;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static final class AssetLocator {
+        private final G3Vfs vfs;
+        private final String extension;
+        private final Map<String, List<String>> byBaseName = new HashMap<>();
+
+        AssetLocator(G3Vfs vfs, String extension) {
+            this.vfs = vfs;
+            this.extension = extension;
+            for (String key : vfs.assets().keySet()) {
+                if (!key.endsWith(extension)) continue;
+                byBaseName.computeIfAbsent(basename(key), k -> new ArrayList<>()).add(key);
+            }
+        }
+
+        String find(String resource) {
+            if (resource == null || resource.isEmpty()) return null;
+            String normalized = resource.replace('\\', '/').toLowerCase(Locale.ROOT);
+            if (vfs.contains(normalized)) return normalized;
+            String base = basename(normalized);
+            if (!base.endsWith(extension)) {
+                int dot = base.lastIndexOf('.');
+                base = (dot > 0 ? base.substring(0, dot) : base) + extension;
+            }
+            List<String> candidates = byBaseName.get(base);
+            if (candidates == null || candidates.isEmpty()) return null;
+            String best = null;
+            int bestScore = Integer.MAX_VALUE;
+            for (String candidate : candidates) {
+                int score = candidate.length() + (candidate.contains("/lod/") ? 1000 : 0);
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = candidate;
+                }
+            }
+            return best;
+        }
+
+        String findImage(String materialImagePath) {
+            String stem = Xshmat.compiledImageName(materialImagePath);
+            return stem == null ? null : find(stem + extension);
+        }
+    }
+}

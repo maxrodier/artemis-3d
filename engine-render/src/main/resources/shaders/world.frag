@@ -1,0 +1,235 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(set = 0, binding = 0) uniform CameraUBO {
+    mat4 view;
+    mat4 proj;
+    vec4 sunDir;
+    vec4 sunColor;
+    vec4 camPos;
+    vec4 fogColor;
+    vec4 fogParams;
+    // 98 weather zones x 6 vec4, see tools/build_zones.py for layout.
+    // Gothic 3 eCWeatherZone_PS volumes: dungeons dim/block sun+ambient,
+    // surface regions (authored) retune sun intensity, tint and fog.
+    vec4 zones[588];
+    vec4 shadowPad[14];  // sun cascade data (used by light.frag)
+    vec4 env[10];        // [0] sky ambient rgb, [1] ground ambient rgb, [2].w sky mode, [7] sun dir, [9] sun radius, sky exposure, fog flag
+} ubo;
+
+layout(set = 0, binding = 1) uniform sampler2D tex;
+layout(set = 0, binding = 2) uniform sampler2D texDetailA;
+layout(set = 0, binding = 3) uniform sampler2D texB;
+layout(set = 0, binding = 4) uniform sampler2D texDetailB;
+
+#define SKYSTATE_BINDING 5
+#define SKYSTATE_FOG
+#define SKYVIEW_BINDING 6
+#include "skystate.glsl"
+
+layout(push_constant) uniform PushConstants {
+    float uTime;
+    float uWater;
+    float uAlphaTest;
+    float uAlphaMode;
+    vec4 uUvScales;
+    float uGraphMode;
+} pc;
+
+layout(location = 0) in vec3 vWorldPos;
+layout(location = 1) in vec3 vWorldNorm;
+layout(location = 2) in vec2 vUV;
+layout(location = 3) in vec4 vColor;
+layout(location = 4) flat in float vGrassFade;
+layout(location = 5) flat in float vFade;
+
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    int graphMode = int(pc.uGraphMode + 0.5);
+    vec3 n = normalize(vWorldNorm);
+    // Gothic's vertex normals are authored surface normals. The original meshes use
+    // the opposite winding convention from this Vulkan pipeline, so gl_FrontFacing is
+    // not a reliable indicator of the visible surface orientation after mirroring.
+    // Adanos world.hlsl lights painted vegetation mostly like the ground it
+    // grows from; thin two-sided cards otherwise go black on their unlit side.
+    if ((graphMode & 32) != 0) n = normalize(mix(n, vec3(0.0, 0.0, 1.0), 0.75));
+    vec3 l = normalize(ubo.sunDir.xyz);
+
+    // ---- per-fragment weather zone blending ----
+    // zones overwrite sun/ambient/fog inside their volume with smooth falloff;
+    // overlapping zones are weight-normalized, remaining weight = global default
+    float accSunScale = 0.0, accAmbScale = 0.0, wsum = 0.0;
+    vec3 accSunTint = vec3(0.0);
+    float accFs = 0.0, accFe = 0.0, fogW = 0.0;
+    vec3 accFog = vec3(0.0);
+    for (int i = 0; i < 98; i++) {
+        if (i >= 96 && skyIsAtmosphere()) continue; // authored surface zones are superseded by the atmosphere sky (Adanos has no such zones)
+        vec4 z0 = ubo.zones[i * 6];
+        vec4 z1 = ubo.zones[i * 6 + 1];
+        vec3 rel = vWorldPos - z0.xyz;
+        float w;
+        if (z0.w < 0.5) {
+            // sphere: z1.x = inner radius, z1.y = outer radius
+            float d = length(rel);
+            w = 1.0 - smoothstep(z1.x, z1.y, d);
+        } else {
+            // box: z1.xyz inner half-extends, z2 outer half-extends (axis-aligned approx)
+            vec4 z2 = ubo.zones[i * 6 + 2];
+            vec3 t = (abs(rel) - z1.xyz) / max(z2.xyz - z1.xyz, vec3(0.001));
+            w = 1.0 - clamp(max(t.x, max(t.y, t.z)), 0.0, 1.0);
+        }
+        if (w > 0.001) {
+            vec4 z3 = ubo.zones[i * 6 + 3];
+            vec4 z4 = ubo.zones[i * 6 + 4];
+            accSunTint += z3.rgb * w;
+            accSunScale += z3.w * w;
+            accAmbScale += z4.x * w;
+            if (z4.w > 0.5 && (i < 96 || !adanosFogOn())) { // authored surface zones' fog is superseded by the Adanos fog model
+                vec4 z5 = ubo.zones[i * 6 + 5];
+                vec3 zoneFog = z5.rgb;
+                if (i >= 96) zoneFog *= clamp(ubo.env[7].w, 0.0, 1.0);
+                accFog += zoneFog * w;
+                accFs += z4.y * w;
+                accFe += z4.z * w;
+                fogW += w;
+            }
+            wsum += w;
+        }
+    }
+    float zw = min(wsum, 1.0);
+    float sunScale = 1.0, ambScaleZ = 1.0;
+    vec3 sunTint = vec3(1.0);
+    vec3 fogCol = ubo.fogColor.rgb;
+    if (skyIsAtmosphere() && ubo.env[9].z > 0.5) fogCol = atmoFogColor(vWorldPos);
+    float fogStart = ubo.fogParams.x, fogEnd = ubo.fogParams.y;
+    if (wsum > 0.001) {
+        sunTint = mix(vec3(1.0), accSunTint / wsum, zw);
+        sunScale = mix(1.0, accSunScale / wsum, zw);
+        ambScaleZ = mix(1.0, accAmbScale / wsum, zw);
+        if (fogW > 0.001) {
+            fogCol = mix(fogCol, accFog / fogW, zw);
+            fogStart *= mix(1.0, accFs / fogW, zw);
+            fogEnd *= mix(1.0, accFe / fogW, zw);
+        }
+    }
+    vec3 zoneSun = skySunLight(ubo.sunColor.rgb) * sunTint * sunScale;
+
+    float ndl = max(dot(n, l), 0.0);
+    float hemi = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
+    vec3 skyAmb = skyAmbientHigh(ubo.env[0].rgb);
+    vec3 gndAmb = skyAmbientLow(ubo.env[1].rgb);
+    vec3 amb = mix(gndAmb, skyAmb, hemi) * 0.95 * ambScaleZ * (skyIsAtmosphere() ? ubo.env[8].w : 1.0);
+
+    vec4 texel;
+    if (pc.uWater > 1.5) {
+        if (pc.uWater > 2.5) {
+        // tree impostor card: blend the two adjacent baked horizontal views (premultiplied alpha)
+        float vi = vColor.x;
+        float f0 = floor(vi);
+        float ft = vi - f0;
+        float f1 = mod(f0 + 1.0, 8.0);
+        float cu = clamp(vUV.x, 0.004, 0.996);
+        vec4 ca = texture(tex, vec2((f0 + cu) / 8.0, vUV.y));
+        vec4 cb = texture(tex, vec2((f1 + cu) / 8.0, vUV.y));
+        float al = mix(ca.a, cb.a, ft);
+        texel = vec4((ca.rgb * ca.a * (1.0 - ft) + cb.rgb * cb.a * ft) / max(al, 1e-4), al);
+        } else {
+        // pick the baked octahedral frame for the local view direction (ImpostorBaker layout)
+        vec3 dl = normalize(vColor.xyz);
+        vec3 abc = vec3(dl.x, dl.z, dl.y);
+        vec2 p = abc.xy / (abs(abc.x) + abs(abc.y) + abs(abc.z));
+        if (abc.z < 0.0) p = (1.0 - abs(p.yx)) * vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+        vec2 f = floor((p * 0.5 + 0.5) * 7.0 + 0.5);
+        texel = texture(tex, (f + vUV) / 8.0);
+        }
+    } else {
+        vec4 colorA = texture(tex, vUV * pc.uUvScales.x);
+        if ((graphMode & 2) != 0) colorA *= texture(texDetailA, vUV * pc.uUvScales.y);
+        if ((graphMode & 1) != 0) {
+            vec4 colorB = texture(texB, vUV * pc.uUvScales.z);
+            if ((graphMode & 4) != 0) colorB *= texture(texDetailB, vUV * pc.uUvScales.w);
+            texel = mix(colorA, colorB, clamp(vColor.r, 0.0, 1.0));
+        } else {
+            texel = colorA;
+        }
+    }
+    // masked materials alpha-test against their per-material reference value
+    // (eEShaderMaterialBlendMode_Masked in the original .xshmat data); for all
+    // other materials the texture alpha is a spec/gloss mask, not coverage
+    if ((graphMode & 32) != 0) {
+        // Adanos dissolves grass with the same 4x4 ordered clip used for LOD
+        // fades. The vertex stage supplies one fade value for the whole plant.
+        float grassVisibility = vGrassFade;
+        if (grassVisibility <= 0.0) discard;
+        ivec2 bp = ivec2(gl_FragCoord.xy) & 3;
+        int bayerIndex = bp.y * 4 + bp.x;
+        int bayer[16] = int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
+        float threshold = (float(bayer[bayerIndex]) + 0.5) / 16.0;
+        if (threshold >= grassVisibility) discard;
+    }
+    if (vFade != 0.0) {
+        // Adanos LOD crossfade: screen-door 4x4 Bayer, incoming keeps threshold < progress,
+        // outgoing keeps the complementary pixels.
+        float fp = abs(vFade) - 1.0;
+        ivec2 fbp = ivec2(gl_FragCoord.xy) & 3;
+        int fbayer[16] = int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
+        float fthr = (float(fbayer[fbp.y * 4 + fbp.x]) + 0.5) / 16.0;
+        if (vFade > 0.0 ? fthr >= fp : fthr < fp) discard;
+    }
+    if (pc.uAlphaTest > 0.0 && texel.a <= pc.uAlphaTest) discard;
+
+    // water: G3 renders it shader-driven (ge_river/ge_ocean.fx), the mesh carries no UVs.
+    // approximation of the original pipeline without reflection/refraction passes:
+    // two scrolled normal-map layers in world-planar projection, Schlick fresnel
+    // mixing deep-water color against sky, plus a sun specular glint.
+    if (pc.uWater > 0.5 && pc.uWater < 1.5) {
+        vec2 wuv = vWorldPos.xy * 0.045;
+        vec3 n1 = texture(tex, wuv + vec2(pc.uTime * 0.023, pc.uTime * 0.017)).rgb * 2.0 - 1.0;
+        vec3 n2 = texture(tex, wuv * 1.7 - vec2(pc.uTime * 0.019, pc.uTime * 0.029)).rgb * 2.0 - 1.0;
+        vec3 ripple = vec3(n1.xy + n2.xy, 2.0);
+        vec3 wn = normalize(vec3(ripple.xy * 0.35, ripple.z)); // mostly-up, z-up world
+        vec3 viewDir = normalize(ubo.camPos.xyz - vWorldPos);
+        float fres = 0.03 + 0.97 * pow(1.0 - max(dot(viewDir, wn), 0.0), 5.0);
+        // shallow clear water: turquoise body lit by the sun and sky, the river bed shows through; sky reflection grows with fresnel
+        float dayK = 0.04 + 0.96 * clamp(ubo.env[7].w, 0.0, 1.0);
+        vec3 body = vec3(0.030, 0.095, 0.090) * dayK + vec3(0.02, 0.06, 0.06) * (amb * 0.5 + zoneSun * 0.04);
+        vec3 skyRefl = mix(gndAmb, skyAmb, 0.9) * 1.1;
+        vec3 wcol = mix(body, skyRefl, fres);
+        float waterAlpha = clamp(0.50 + 0.45 * fres, 0.0, 0.95);
+        vec3 h = normalize(viewDir + l);
+        wcol += zoneSun * pow(max(dot(wn, h), 0.0), 220.0) * 2.0;
+        float wdist = length(vWorldPos - ubo.camPos.xyz);
+        float wf = clamp((wdist - fogStart) / max(fogEnd - fogStart, 1.0), 0.0, 1.0);
+        float wfog = wf * wf * 0.6 + wf * 0.4;
+        if (adanosFogOn()) wfog = mix(adanosFogAmount(vWorldPos), wfog, fogW > 0.001 ? zw : 0.0);
+        wcol = mix(wcol, fogCol, wfog);
+        outColor = vec4(wcol, waterAlpha);
+        return;
+    }
+
+    vec3 base = texel.rgb;
+    // Adanos world.hlsl: vertex diffuse alpha shades ambient as lerp(.65,1,shade).
+    float shade = clamp(vColor.r, 0.0, 1.0);
+    float baked = mix(0.65, 1.0, shade);
+    vec3 col = base * (amb * baked + zoneSun * ndl);
+    float fallAlpha = -1.0;
+    if ((graphMode & 256) != 0) {
+        // waterfall (G3 blend mode 7 'brighten'): flowing white veil, thicker towards the sheet's centre line
+        vec4 s0 = texture(tex, vec2(vUV.x * 2.0, vUV.y * 0.35 - pc.uTime * 0.55));
+        vec4 s1 = texture(tex, vec2(vUV.x * 3.7 + 0.31, vUV.y * 0.6 - pc.uTime * 0.9));
+        float streak = clamp((s0.r * 0.6 + s1.r * 0.7 - 0.25) * 1.5, 0.0, 1.0);
+        col = vec3(0.93, 0.97, 1.0) * (amb * 0.9 + zoneSun * 0.30 + vec3(0.12));
+        fallAlpha = clamp(streak * 0.9, 0.0, 0.92);
+    }
+
+    float dist = length(vWorldPos - ubo.camPos.xyz);
+    float f = clamp((dist - fogStart) / max(fogEnd - fogStart, 1.0), 0.0, 1.0);
+    float fogAmount = f * f * 0.6 + f * 0.4;
+    if (adanosFogOn()) fogAmount = mix(adanosFogAmount(vWorldPos), fogAmount, fogW > 0.001 ? zw : 0.0);
+    col = mix(col, fogCol, fogAmount);
+
+    // alpha-blend materials (spiderwebs, hair, flags...) output coverage alpha;
+    // opaque materials write 1.0 which makes blending a no-op for them
+    outColor = vec4(col, fallAlpha >= 0.0 ? fallAlpha : (pc.uAlphaMode > 0.5 ? texel.a : 1.0));
+}

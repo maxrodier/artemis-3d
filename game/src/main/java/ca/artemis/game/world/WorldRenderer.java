@@ -1,0 +1,621 @@
+package ca.artemis.game.world;
+
+import java.nio.FloatBuffer;
+import java.nio.LongBuffer;
+import java.util.List;
+
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.util.vma.Vma;
+import org.lwjgl.vulkan.VK11;
+import org.lwjgl.vulkan.VkCommandBuffer;
+
+import ca.artemis.engine.render.RenderConfig;
+import ca.artemis.engine.render.RenderingEngine;
+import ca.artemis.engine.render.scene.RecordStats;
+import ca.artemis.engine.vulkan.api.commands.SecondaryCommandBuffer;
+import ca.artemis.engine.vulkan.api.context.VulkanMemoryAllocator;
+import ca.artemis.engine.vulkan.api.descriptor.DescriptorSet;
+import ca.artemis.engine.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.engine.vulkan.api.pipeline.GraphicsPipeline;
+import ca.artemis.engine.vulkan.core.ShaderProgram;
+
+/**
+ * Per-frame world rendering state: frustum-culled instance streams (LOD0 forward /
+ * LOD1 backward / impostors in their own region), the draw recording with the
+ * opaque-then-blend global ordering, and the sun shadow cascade caster streams.
+ * Instance transforms never change after loading; every frame {@link #classify}
+ * rewrites the visible subset into this frame's mapped buffer.
+ */
+public class WorldRenderer {
+
+    /** Distance (world units) at which an instance switches to its LOD1 mesh. */
+    public static final float LOD_DISTANCE = 2200.0f;
+    /** impostor when (instance radius / camera distance) falls below this. */
+    public static final float IMPOSTOR_SCREEN_RATIO = Float.parseFloat(System.getProperty("artemis.impostorRatio", "0.025"));
+    /** LOD1 when (instance radius / camera distance) falls below this (angular-size switch). */
+    public static final float LOD_SCREEN_RATIO = Float.parseFloat(System.getProperty("artemis.lodRatio", "0.08"));
+    public static final float CULL_SCREEN_RATIO = Float.parseFloat(System.getProperty("artemis.cullRatio", "0.001"));
+
+    /** Forced tree mesh level for inspection; -1 = automatic angular selection. */
+    public static final int TREE_LOD_FORCE = Integer.getInteger("artemis.treeLod", -1);
+    private static final float TREE_LOD_RADIUS_SCALE = (float) Math.sqrt(Math.max(0.0, Double.parseDouble(System.getProperty("artemis.lodFactor", "1"))));
+    /** Adanos treeCardRadius: 10 m in world units (centimetres). */
+    private static final float TREE_CARD_RADIUS = 1000f;
+    private static final int SPAN_STRIDE = 5;
+    /** Adanos lod_transition_seconds. */
+    private static final float FADE_SECONDS = Float.parseFloat(System.getProperty("artemis.lodFadeSeconds", "0.3"));
+    private static final long CLOCK_ZERO = System.nanoTime();
+
+    private final VulkanMemoryAllocator allocator;
+    private final List<MeshSet> meshSets;
+    private final WorldMaterials mats;
+    /** Skinned characters draw inside the opaque pass; wired by GpuWorld after construction. */
+    public SkinnedCharacters characters;
+
+    // per-frame instance streams (MAX_FRAMES_IN_FLIGHT buffers, host mapped)
+    private VulkanBuffer[] instanceBuffers;
+    private FloatBuffer[] instanceViews;
+    private long[] instanceAllocations;
+
+    // shadow caster streams: [frame][cascade]; lod0 grows up from 0, lod1 grows down from SHADOW_CAP
+    public static final int SHADOW_CASCADES = 3;
+    private static final int SHADOW_CAP = 150_000;
+    private VulkanBuffer[][] shadowBuffers;
+    private FloatBuffer[][] shadowViews;
+    private long[][] shadowAllocations;
+    private Span[][][] shadowSpans;     // [frame][cascade][meshSet * 2 + lod]
+    private int totalInstances;
+    private int[] treeBase;                       // per meshSet: float offset of its per-level tree regions
+    private final int[] treeCount = new int[SPAN_STRIDE];
+
+    // spans[frameIndex][meshSetIndex * 3 + lod] -> visible span in that frame's stream
+    private final Span[][] spans = new Span[RenderingEngine.MAX_FRAMES_IN_FLIGHT][];
+
+
+
+    public WorldRenderer(VulkanMemoryAllocator allocator, List<MeshSet> meshSets, WorldMaterials mats) {
+        this.allocator = allocator;
+        this.meshSets = meshSets;
+        this.mats = mats;
+    }
+
+    /** Visible instance span inside a per-frame instance buffer (offset in floats). */
+    private static class Span {
+        int offset;
+        int count;
+    }
+
+
+    public void allocateStreams(int totalInstances) {
+        this.totalInstances = totalInstances;
+        int floats = totalInstances * 32; // [0,total*16): lod0 up / lod1 down; [total*16, total*32): lod2
+        treeBase = new int[meshSets.size()];
+        for (int mi = 0; mi < meshSets.size(); mi++) {
+            MeshSet ms = meshSets.get(mi);
+            if (ms.treeLevels == null) continue;
+            treeBase[mi] = floats;
+            floats += ms.treeLevels.length * ms.instanceCount * 16; // [level][instance] slices
+        }
+        instanceBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+        instanceViews = new FloatBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+        instanceAllocations = new long[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+
+        PointerBuffer pps = MemoryUtil.memAllocPointer(RenderingEngine.MAX_FRAMES_IN_FLIGHT);
+        for (int f = 0; f < RenderingEngine.MAX_FRAMES_IN_FLIGHT; f++) {
+            instanceBuffers[f] = new VulkanBuffer.Builder()
+                .setLength(floats).setSize(4)
+                .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+                .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                .build(allocator);
+
+            Vma.vmaMapMemory(allocator.getHandle(), instanceBuffers[f].getAllocationHandle(), pps);
+            instanceViews[f] = pps.getFloatBuffer(0, floats);
+            instanceAllocations[f] = instanceBuffers[f].getAllocationHandle();
+        }
+        if (RenderConfig.DEFERRED) {
+            int frames = RenderingEngine.MAX_FRAMES_IN_FLIGHT;
+            shadowBuffers = new VulkanBuffer[frames][SHADOW_CASCADES];
+            shadowViews = new FloatBuffer[frames][SHADOW_CASCADES];
+            shadowAllocations = new long[frames][SHADOW_CASCADES];
+            shadowSpans = new Span[frames][SHADOW_CASCADES][meshSets.size() * 2];
+            for (int f = 0; f < frames; f++) {
+                for (int c = 0; c < SHADOW_CASCADES; c++) {
+                    shadowBuffers[f][c] = new VulkanBuffer.Builder()
+                        .setLength(SHADOW_CAP * 16).setSize(4)
+                        .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+                        .setMemoryUsage(Vma.VMA_MEMORY_USAGE_CPU_TO_GPU)
+                        .build(allocator);
+                    Vma.vmaMapMemory(allocator.getHandle(), shadowBuffers[f][c].getAllocationHandle(), pps);
+                    shadowViews[f][c] = pps.getFloatBuffer(0, SHADOW_CAP * 16);
+                    shadowAllocations[f][c] = shadowBuffers[f][c].getAllocationHandle();
+                    for (int i = 0; i < shadowSpans[f][c].length; i++) shadowSpans[f][c][i] = new Span();
+                }
+            }
+        }
+        MemoryUtil.memFree(pps);
+        for (int f = 0; f < RenderingEngine.MAX_FRAMES_IN_FLIGHT; f++) {
+            spans[f] = new Span[meshSets.size() * SPAN_STRIDE];
+            for (int i = 0; i < spans[f].length; i++) spans[f][i] = new Span();
+        }
+    }
+
+
+    // ---------- per-frame classification ----------
+
+    /**
+     * Frustum-cull all instances against the view and split them into LOD0/LOD1
+     * streams written into this frame's mapped instance buffer.
+     *
+     * @param view        view matrix (16 floats, column-major)
+     * @param tanHalfFovY tan(fovY/2)
+     * @param aspect      viewport aspect
+     * @param zNear/zFar  projection range
+     * @param camX/Y/Z    camera world position
+     * @param frameIndex  frame-in-flight index
+     */
+    public void classify(float[] view, float tanHalfFovY, float aspect, float zNear, float zFar,
+                         float camX, float camY, float camZ, int frameIndex) {
+        long t0 = System.nanoTime();
+        FloatBuffer out = instanceViews[frameIndex];
+        Span[] sp = spans[frameIndex];
+        float tanX = tanHalfFovY * aspect;
+        float cosX = (float) (1.0 / Math.sqrt(1.0 + tanX * tanX));
+        float sinX = tanX * cosX;
+        float cosY = (float) (1.0 / Math.sqrt(1.0 + tanHalfFovY * tanHalfFovY));
+        float sinY = tanHalfFovY * cosY;
+
+        int visibleTrees = 0;
+        float now = (float) ((System.nanoTime() - CLOCK_ZERO) / 1e9);
+        int front = 0;                    // LOD0 write cursor (floats)
+        int back = totalInstances * 16;   // LOD1 write cursor (floats, grows downward)
+        int imp = totalInstances * 16;    // LOD2 (impostor) write cursor, own region
+
+        for (int mi = 0; mi < meshSets.size(); mi++) {
+            MeshSet ms = meshSets.get(mi);
+            float[] inst = ms.instances;
+            int n = ms.instanceCount;
+            boolean hasLod1 = ms.lod1 != null;
+
+            int base = mi * SPAN_STRIDE;
+            int lod0Start = front;
+            int lod2Start = imp;
+            int cnt2 = 0;
+            int lod1Start = back;
+            int cnt0 = 0, cnt1 = 0;
+
+            if (ms.treeLevels != null) java.util.Arrays.fill(treeCount, 0);
+            int cells = ms.cellFirst != null ? ms.cellFirst.length : 1;
+            for (int c = 0; c < cells; c++) {
+              int iBeg = 0, iEnd = n;
+              if (ms.cellFirst != null) {
+                float[] cs = ms.cellSphere;
+                float cpx = cs[c*4], cpy = cs[c*4+1], cpz = cs[c*4+2], cr = cs[c*4+3];
+                float cvx = view[0]*cpx + view[4]*cpy + view[8]*cpz + view[12];
+                float cvy = view[1]*cpx + view[5]*cpy + view[9]*cpz + view[13];
+                float cvz = view[2]*cpx + view[6]*cpy + view[10]*cpz + view[14];
+                float ct = -cvz;
+                if (ct + cr < zNear || ct - cr > zFar) continue;
+                if (-cosX*cvx - sinX*cvz < -cr) continue;
+                if ( cosX*cvx - sinX*cvz < -cr) continue;
+                if (-cosY*cvy - sinY*cvz < -cr) continue;
+                if ( cosY*cvy - sinY*cvz < -cr) continue;
+                iBeg = ms.cellFirst[c]; iEnd = iBeg + ms.cellCount[c];
+              }
+              for (int i = iBeg; i < iEnd; i++) {
+                int s = i * 20;
+                // world-space bounds center + radius (precomputed at load)
+                float px = inst[s+16], py = inst[s+17], pz = inst[s+18];
+                float radius = inst[s+19];
+
+                // world -> view space (rotation+translation part of view matrix)
+                float vx = view[0]*px + view[4]*py + view[8]*pz + view[12];
+                float vy = view[1]*px + view[5]*py + view[9]*pz + view[13];
+                float vz = view[2]*px + view[6]*py + view[10]*pz + view[14];
+
+                float t = -vz; // distance ahead of camera
+                // cull only when the sphere lies ENTIRELY past a plane:
+                // near: far edge (t+r) still closer than near; far: near edge (t-r) beyond far
+                if (t + radius < zNear || t - radius > zFar) continue;
+                // exact sphere-vs-plane frustum test. the previous approximation
+                // (|vx| < t*tanX + radius) wrongly culled large geometry once its
+                // center passed behind the camera plane, because negative t
+                // SHRANK the allowance — visible as terrain vanishing at screen edges
+                if (-cosX*vx - sinX*vz < -radius) continue; // right plane
+                if ( cosX*vx - sinX*vz < -radius) continue; // left plane
+                if (-cosY*vy - sinY*vz < -radius) continue; // top plane
+                if ( cosY*vy - sinY*vz < -radius) continue; // bottom plane
+
+                float dx = px - camX, dy = py - camY, dz = pz - camZ;
+                float d2 = dx*dx + dy*dy + dz*dz;
+                if (ms.treeLevels != null) {
+                    if (radius * radius < CULL_SCREEN_RATIO * CULL_SCREEN_RATIO * d2) continue;
+                    int sel = treeLevel(ms, i, radius, d2);
+                    int cur = ms.treeState[i];
+                    int from = -1;
+                    float prog = 1f;
+                    if (TREE_LOD_FORCE >= 0 || FADE_SECONDS <= 0f || cur < 0 || ms.treeSeen[i] < 0f || now - ms.treeSeen[i] > 0.5f) {
+                        ms.treeState[i] = (byte) sel;
+                        ms.treeFadeFrom[i] = -1;
+                        cur = sel;
+                    } else {
+                        from = ms.treeFadeFrom[i];
+                        float p = from >= 0 ? Math.min(1f, (now - ms.treeFadeStart[i]) / FADE_SECONDS) : 1f;
+                        if (p >= 1f) from = -1;
+                        if (sel != cur) {
+                            if (from < 0) { from = cur; ms.treeFadeStart[i] = now; }
+                            else if (sel == from) { from = cur; ms.treeFadeStart[i] = now - (1f - p) * FADE_SECONDS; }
+                            else { if (p >= 0.5f) from = cur; ms.treeFadeStart[i] = now; }
+                            cur = sel;
+                            ms.treeState[i] = (byte) sel;
+                        }
+                        ms.treeFadeFrom[i] = (byte) from;
+                        if (from >= 0) prog = Math.min(1f, (now - ms.treeFadeStart[i]) / FADE_SECONDS);
+                    }
+                    ms.treeSeen[i] = now;
+                    int slot = treeBase[mi] + (cur * n + treeCount[cur]) * 16;
+                    out.put(slot, inst, s, 16);
+                    out.put(slot + 3, from >= 0 ? 1f + prog : 0f);
+                    treeCount[cur]++;
+                    if (from >= 0) {
+                        slot = treeBase[mi] + (from * n + treeCount[from]) * 16;
+                        out.put(slot, inst, s, 16);
+                        out.put(slot + 3, -(1f + prog));
+                        treeCount[from]++;
+                    }
+                    continue;
+                }
+                if (ms.lod2 != null) {
+                    if (radius * radius < IMPOSTOR_SCREEN_RATIO * IMPOSTOR_SCREEN_RATIO * d2) {
+                        out.put(imp, inst, s, 16);
+                        imp += 16;
+                        cnt2++;
+                        continue;
+                    }
+                }
+                if (ms.lod2 == null && radius * radius < CULL_SCREEN_RATIO * CULL_SCREEN_RATIO * d2) continue;
+                if (hasLod1) {
+                    if (d2 > LOD_DISTANCE * LOD_DISTANCE || radius * radius < LOD_SCREEN_RATIO * LOD_SCREEN_RATIO * d2) {
+                        back -= 16;
+                        out.put(back, inst, s, 16);
+                        cnt1++;
+                        continue;
+                    }
+                }
+                out.put(front, inst, s, 16);
+                front += 16;
+                cnt0++;
+              }
+            }
+
+            sp[base].offset = lod0Start; sp[base].count = cnt0;
+            sp[base + 1].offset = back;   sp[base + 1].count = cnt1;
+            sp[base + 2].offset = lod2Start; sp[base + 2].count = cnt2;
+            if (ms.treeLevels != null) {
+                for (int lv = 0; lv < SPAN_STRIDE; lv++) {
+                    boolean has = lv < ms.treeLevels.length;
+                    sp[base + lv].offset = has ? treeBase[mi] + lv * n * 16 : 0;
+                    sp[base + lv].count = has ? treeCount[lv] : 0;
+                    if (has) visibleTrees += treeCount[lv];
+                }
+            }
+        }
+
+        // ensure GPU sees the writes (CPU_TO_GPU may be non-coherent)
+        Vma.vmaFlushAllocation(allocator.getHandle(), instanceAllocations[frameIndex], 0, VK11.VK_WHOLE_SIZE);
+
+        int visible = front / 16 + (totalInstances * 16 - back) / 16 + (imp - totalInstances * 16) / 16 + visibleTrees;
+        classifyNanos += System.nanoTime() - t0;
+        if (++classifyFrames % 300 == 0) {
+            System.out.printf("[world] classify %.1f ms, visible %d/%d instances%n",
+                classifyNanos / 1e6 / classifyFrames, visible, totalInstances);
+            classifyNanos = 0; classifyFrames = 0;
+        }
+    }
+
+    private static float treeThreshold(MeshSet ms, int level, float cardFloor) {
+        if (ms.treeMeshCount < ms.treeLevels.length && level == ms.treeMeshCount - 1) return cardFloor;
+        return Math.max(0.2f / (1 << level), cardFloor);
+    }
+
+    /**
+     * Adanos angular tree LOD (tree_cull_dx12.hlsl): coarsen while distance*threshold(level)
+     * exceeds radius*1.1, refine while distance*threshold(level-1) is below radius*0.9. The
+     * last mesh level hands over to the impostor card at the card floor. Starts from the
+     * instance's current target level (treeState) for hysteresis; does not modify state.
+     */
+    private static int treeLevel(MeshSet ms, int instance, float bounds, float d2) {
+        int last = ms.treeLevels.length - 1;
+        if (TREE_LOD_FORCE >= 0) return Math.min(TREE_LOD_FORCE, last);
+        float radius = bounds * TREE_LOD_RADIUS_SCALE;
+        float dist = (float) Math.sqrt(d2);
+        float cardFloor = 0.025f * (float) Math.sqrt(Math.max(1f, bounds / TREE_CARD_RADIUS));
+        int level = ms.treeState[instance];
+        float up = level >= 0 ? 1.1f : 1f;
+        if (level < 0) level = 0;
+        while (level < last && dist * treeThreshold(ms, level, cardFloor) > radius * up) level++;
+        while (level > 0 && dist * treeThreshold(ms, level - 1, cardFloor) < radius * 0.9f) level--;
+        return level;
+    }
+
+    private static GpuMesh shadowPrimary(MeshSet ms) {
+        return ms.treeLevels != null && TREE_LOD_FORCE >= 0 ? ms.treeLevels[Math.min(TREE_LOD_FORCE, ms.treeMeshCount - 1)] : ms.lod0;
+    }
+
+    private static GpuMesh shadowAlt(MeshSet ms, int cascade) {
+        if (ms.treeLevels != null) {
+            return TREE_LOD_FORCE >= 0 ? null : ms.treeLevels[Math.min(Math.max(1, cascade), ms.treeMeshCount - 1)];
+        }
+        return cascade >= 2 && ms.shadowProxy != null ? ms.shadowProxy : ms.lod1;
+    }
+
+    private long classifyNanos;
+    private int classifyFrames;
+
+
+    // ---------- drawing ----------
+
+    /** Record all visible world draw calls into a secondary command buffer. */
+    public RecordStats record(MemoryStack stack, SecondaryCommandBuffer cb, ShaderProgram shaderProgram,
+                       DescriptorSet[] frameSets, int frameIndex, float time) {
+        return record(stack, cb, shaderProgram, frameSets, frameIndex, time, 3);
+    }
+
+    /** passMask: bit0 = opaque pass, bit1 = blend/forward pass. */
+    public RecordStats record(MemoryStack stack, SecondaryCommandBuffer cb, ShaderProgram shaderProgram,
+                       DescriptorSet[] frameSets, int frameIndex, float time, int passMask) {
+        return record(stack, cb, shaderProgram, frameSets, frameIndex, time, passMask, 0, meshSets.size());
+    }
+
+    public RecordStats record(MemoryStack stack, SecondaryCommandBuffer cb, ShaderProgram shaderProgram,
+                       DescriptorSet[] frameSets, int frameIndex, float time, int passMask, int meshBegin, int meshEnd) {
+        return record(stack, cb, shaderProgram, frameSets, frameIndex, time, passMask, meshBegin, meshEnd, 1);
+    }
+
+    public RecordStats record(MemoryStack stack, SecondaryCommandBuffer cb, ShaderProgram shaderProgram,
+                       DescriptorSet[] frameSets, int frameIndex, float time, int passMask, int meshBegin, int meshEnd, int meshStride) {
+        GraphicsPipeline pipeline = shaderProgram.getGraphicsPipeline();
+        GraphicsPipeline blendPipeline = ((ca.artemis.engine.render.entity.EntityShaderProgram) shaderProgram).getBlendPipeline();
+        long layout = pipeline.getPipelineLayout();
+        VulkanBuffer instBuf = instanceBuffers[frameIndex];
+        Span[] sp = spans[frameIndex];
+
+        LongBuffer pBuffers = stack.callocLong(2);
+        LongBuffer pOffsets = stack.callocLong(2);
+        LongBuffer pSet = stack.callocLong(1);
+        FloatBuffer pc = stack.callocFloat(9);
+        RecordStats stats = new RecordStats();
+
+      for (int blendPass = 0; blendPass < 2; blendPass++) {
+        if ((passMask & (1 << blendPass)) == 0) continue;
+        cb.bindPipelineCmd(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, blendPass == 0 ? pipeline : blendPipeline);
+        long boundSet = -1;
+        int biasState = -1;
+        for (int mi = meshBegin; mi < meshEnd; mi += meshStride) {
+            MeshSet ms = meshSets.get(mi);
+            if (blendPass == 0 ? !ms.hasOpaque : !ms.hasBlend) continue;
+            int base = mi * SPAN_STRIDE;
+
+            // LOD0, LOD1, impostor (non-trees); mesh levels 0..3 (trees)
+            for (int lod = 0; lod < SPAN_STRIDE; lod++) {
+                Span span = sp[base + lod];
+                if (span.count == 0) continue;
+                GpuMesh g = ms.treeLevels != null ? (lod < ms.treeLevels.length ? ms.treeLevels[lod] : null)
+                    : lod == 0 ? ms.lod0 : lod == 1 ? ms.lod1 : lod == 2 ? ms.lod2 : null;
+                if (g == null) continue;
+
+                // binding 0 = mesh verts, binding 1 = this frame's instance stream at span offset
+                pBuffers.put(0, g.vertexBuffer.getHandle());
+                pBuffers.put(1, instBuf.getHandle());
+                pOffsets.put(0, 0L);
+                pOffsets.put(1, (long) span.offset * 4);
+                VK11.vkCmdBindVertexBuffers(cb.getCommandBuffer(), 0, pBuffers, pOffsets);
+                VK11.vkCmdBindIndexBuffer(cb.getCommandBuffer(), g.indexBuffer.getHandle(), 0, VK11.VK_INDEX_TYPE_UINT32);
+
+                int statLod = ms.treeLevels != null && lod == ms.treeMeshCount ? 4 : lod;
+                boolean spanDrawn = false;
+                for (int r = 0; r < g.rangeFirst.length; r++) {
+                    boolean forwardRange = mats.materials.get(g.rangeMaterial[r]).blend || (RenderConfig.DEFERRED && g.rangeMaterial[r] == mats.waterMaterialIndex);
+                    if (forwardRange != (blendPass == 1)) continue;
+                    DescriptorSet set = frameSets[g.rangeMaterial[r]];
+                    long setHandle = set.getHandle();
+                    if (setHandle != boundSet) {
+                        pSet.put(0, setHandle);
+                        VK11.vkCmdBindDescriptorSets(cb.getCommandBuffer(), VK11.VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            layout, 0, pSet, null);
+                        boundSet = setHandle;
+                    }
+                    // negative bias pulls water toward the camera so it wins
+                    // depth ties against nearly-coplanar terrain (z-fighting)
+                    boolean isWater = g.rangeMaterial[r] == mats.waterMaterialIndex;
+                    int wantedBias = isWater ? 1 : 0;
+                    if (wantedBias != biasState) {
+                        VK11.vkCmdSetDepthBias(cb.getCommandBuffer(), isWater ? -2.0f : 0.0f, 0.0f,
+                            isWater ? -2.0f : 0.0f);
+                        biasState = wantedBias;
+                    }
+                    // push constants: uTime, uWater flag (vertex-stage wave displacement)
+                    Material material = mats.materials.get(g.rangeMaterial[r]);
+                    float pc1 = ms.treeLevels != null ? (lod == ms.treeMeshCount ? 3.0f : 0.0f) : lod == 2 ? 2.0f : isWater ? 1.0f : 0.0f;
+                    pc.put(0, time);
+                    pc.put(1, pc1);
+                    pc.put(2, material.maskRef);
+                    pc.put(3, material.blend ? 1.0f : 0.0f);
+                    pc.put(4, material.uvScales[0]);
+                    pc.put(5, material.uvScales[1]);
+                    pc.put(6, material.uvScales[2]);
+                    pc.put(7, material.uvScales[3]);
+                    pc.put(8, material.graphMode);
+                    VK11.vkCmdPushConstants(cb.getCommandBuffer(), layout,
+                        VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
+                    VK11.vkCmdDrawIndexed(cb.getCommandBuffer(), g.rangeCount[r], span.count,
+                        g.rangeFirst[r], 0, 0);
+                    stats.draws++;
+                    if (ms.treeLevels != null) stats.treeDraws[statLod]++; else stats.lodDraws[lod]++;
+                    spanDrawn = true;
+                    long tris = (long) (g.rangeCount[r] / 3) * span.count;
+                    stats.tris += tris;
+                    if (ms.treeLevels != null) stats.treeTris[statLod] += tris; else stats.lodTris[lod] += tris;
+                    if (mats.materials.get(g.rangeMaterial[r]).maskRef > 0f || blendPass == 1) stats.alphaTris += tris;
+                }
+                if (spanDrawn) {
+                    stats.instances += span.count;
+                    if (ms.treeLevels != null) stats.treeInstances[statLod] += span.count; else stats.lodInstances[lod] += span.count;
+                }
+              }
+            }
+            // skinned characters are recorded once per frame by the first chunk only —
+            // in parallel mode every worker would otherwise re-draw them all and race
+            // the lazy palette-descriptor allocation inside recordSkinned
+            if (meshBegin == 0 && blendPass == 0 && characters != null && !characters.entities.isEmpty()) {
+                characters.recordSkinned(stack, cb, shaderProgram, frameSets, frameIndex, time, stats);
+            }
+        }
+        return stats;
+    }
+
+
+    // ---------- sun shadow cascades ----------
+
+    /**
+     * Collect shadow casters for one cascade: instances whose bounding sphere intersects the
+     * cascade's orthographic box. lv = light view matrix (column-major), the box covers
+     * |x|,|y| <= half and light-space distance d = -z in [0, dFar]. Small instances (< minRadius)
+     * are skipped; cascades >= 1 use LOD1 where available. Impostors never cast shadows.
+     */
+    public void classifyShadow(int frame, int cascade, float[] lv, float half, float dFar, float minRadius,
+                               float camX, float camY, float camZ) {
+        FloatBuffer out = shadowViews[frame][cascade];
+        Span[] sp = shadowSpans[frame][cascade];
+        int front = 0, back = SHADOW_CAP * 16;
+        for (int mi = 0; mi < meshSets.size(); mi++) {
+            MeshSet ms = meshSets.get(mi);
+            float[] inst = ms.instances;
+            GpuMesh alt = shadowAlt(ms, cascade);
+            boolean hasLod1 = alt != null;
+            int lod0Start = front, cnt0 = 0, cnt1 = 0;
+            int cells = ms.cellFirst != null ? ms.cellFirst.length : 1;
+            for (int c = 0; c < cells; c++) {
+                int iBeg = 0, iEnd = ms.instanceCount;
+                if (ms.cellFirst != null) {
+                    float cpx = ms.cellSphere[c*4], cpy = ms.cellSphere[c*4+1], cpz = ms.cellSphere[c*4+2], cr = ms.cellSphere[c*4+3];
+                    if (!inLightBox(lv, cpx, cpy, cpz, cr, half, dFar)) continue;
+                    iBeg = ms.cellFirst[c]; iEnd = iBeg + ms.cellCount[c];
+                }
+                for (int i = iBeg; i < iEnd; i++) {
+                    int s = i * 20;
+                    float px = inst[s+16], py = inst[s+17], pz = inst[s+18], r = inst[s+19];
+                    if (r < minRadius) continue;
+                    if (!inLightBox(lv, px, py, pz, r, half, dFar)) continue;
+                    if (front + 16 > back - 16) continue; // stream full
+                    boolean useLod1 = false;
+                    if (hasLod1) {
+                        float dx = px - camX, dy = py - camY, dz = pz - camZ;
+                        useLod1 = cascade >= 1 || r * r < LOD_SCREEN_RATIO * LOD_SCREEN_RATIO * (dx*dx + dy*dy + dz*dz);
+                    }
+                    if (useLod1) {
+                        back -= 16;
+                        out.put(back, inst, s, 16);
+                        cnt1++;
+                    } else {
+                        out.put(front, inst, s, 16);
+                        front += 16;
+                        cnt0++;
+                    }
+                }
+            }
+            sp[mi * 2].offset = lod0Start; sp[mi * 2].count = cnt0;
+            sp[mi * 2 + 1].offset = back; sp[mi * 2 + 1].count = cnt1;
+        }
+        Vma.vmaFlushAllocation(allocator.getHandle(), shadowAllocations[frame][cascade], 0, VK11.VK_WHOLE_SIZE);
+    }
+
+    private static boolean inLightBox(float[] lv, float px, float py, float pz, float r, float half, float dFar) {
+        float xl = lv[0]*px + lv[4]*py + lv[8]*pz  + lv[12];
+        float yl = lv[1]*px + lv[5]*py + lv[9]*pz  + lv[13];
+        float d = -(lv[2]*px + lv[6]*py + lv[10]*pz + lv[14]);
+        return Math.abs(xl) <= half + r && Math.abs(yl) <= half + r && d + r >= 0 && d - r <= dFar;
+    }
+
+    /** Record the depth-only caster draws for one cascade (inline into the shadow render pass). */
+    public void recordShadow(MemoryStack stack, VkCommandBuffer cb, GraphicsPipeline pipeline,
+                             DescriptorSet[] frameSets, int frame, int cascade, float[] lightVP) {
+        long layout = pipeline.getPipelineLayout();
+        VulkanBuffer instBuf = shadowBuffers[frame][cascade];
+        Span[] sp = shadowSpans[frame][cascade];
+        LongBuffer pBuffers = stack.callocLong(2);
+        LongBuffer pOffsets = stack.callocLong(2);
+        LongBuffer pSet = stack.callocLong(1);
+        FloatBuffer pc = stack.callocFloat(18);
+        for (int i = 0; i < 16; i++) pc.put(i, lightVP[i]);
+
+        VK11.vkCmdBindPipeline(cb, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.getHandle());
+        VK11.vkCmdSetDepthBias(cb, 1.25f, 0.0f, 1.75f);
+        long boundSet = -1;
+        float lastAlphaRef = Float.NaN;
+        int lastGraphMode = Integer.MIN_VALUE;
+        long sDraws = 0, sTris = 0, sInst = 0;
+        for (int mi = 0; mi < meshSets.size(); mi++) {
+            MeshSet ms = meshSets.get(mi);
+            for (int lod = 0; lod < 2; lod++) {
+                Span span = sp[mi * 2 + lod];
+                if (span.count == 0) continue;
+                GpuMesh g = lod == 0 ? shadowPrimary(ms) : shadowAlt(ms, cascade);
+                if (g == null) continue;
+                pBuffers.put(0, g.vertexBuffer.getHandle());
+                pBuffers.put(1, instBuf.getHandle());
+                pOffsets.put(0, 0L);
+                pOffsets.put(1, (long) span.offset * 4);
+                VK11.vkCmdBindVertexBuffers(cb, 0, pBuffers, pOffsets);
+                VK11.vkCmdBindIndexBuffer(cb, g.indexBuffer.getHandle(), 0, VK11.VK_INDEX_TYPE_UINT32);
+                for (int r = 0; r < g.rangeFirst.length; r++) {
+                    int mat = g.rangeMaterial[r];
+                    if (mats.materials.get(mat).blend || mat == mats.waterMaterialIndex) continue;
+                    long setHandle = frameSets[mat].getHandle();
+                    if (setHandle != boundSet) {
+                        pSet.put(0, setHandle);
+                        VK11.vkCmdBindDescriptorSets(cb, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, pSet, null);
+                        boundSet = setHandle;
+                    }
+                    Material material = mats.materials.get(mat);
+                    float alphaRef = material.maskRef;
+                    if (alphaRef != lastAlphaRef || material.graphMode != lastGraphMode) {
+                        pc.put(16, alphaRef);
+                        pc.put(17, material.graphMode);
+                        VK11.vkCmdPushConstants(cb, layout, VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
+                        lastAlphaRef = alphaRef;
+                        lastGraphMode = material.graphMode;
+                    }
+                    VK11.vkCmdDrawIndexed(cb, g.rangeCount[r], span.count, g.rangeFirst[r], 0, 0);
+                    sDraws++;
+                    sTris += (long) (g.rangeCount[r] / 3) * span.count;
+                }
+                sInst += span.count;
+            }
+        }
+        if (++shadowStatFrames[cascade] % 120 == 0) {
+            System.out.printf("[shadow] cascade %d: draws=%d instances=%d tris=%.2fM%n", cascade, sDraws, sInst, sTris / 1e6);
+        }
+    }
+
+    private final int[] shadowStatFrames = new int[SHADOW_CASCADES];
+
+
+    public void close() {
+        if (shadowBuffers != null) {
+            for (int f = 0; f < shadowBuffers.length; f++) {
+                for (int c = 0; c < SHADOW_CASCADES; c++) {
+                    Vma.vmaUnmapMemory(allocator.getHandle(), shadowAllocations[f][c]);
+                    shadowBuffers[f][c].destroy(allocator);
+                }
+            }
+        }
+        if (instanceBuffers != null) {
+            for (int f = 0; f < instanceBuffers.length; f++) {
+                Vma.vmaUnmapMemory(allocator.getHandle(), instanceAllocations[f]);
+                instanceBuffers[f].destroy(allocator);
+            }
+        }
+    }
+}
