@@ -127,7 +127,15 @@ The executable itself is ignored and must not be committed. If it is absent, coo
 
 ## HTTP debug control plane
 
-The game assembly includes the optional loopback HTTP debug service. It binds only to `127.0.0.1`, requires a random per-process token, and writes output only beneath a configured capture directory.
+The default development game assembly includes the optional loopback HTTP debug service through Maven's active-by-default `dev-debug` profile. It binds only to `127.0.0.1`, requires a random per-process token, and writes output only beneath a configured capture directory.
+
+Release artifacts exclude the HTTP transport and its Jackson dependency:
+
+```bash
+mvn -Prelease clean package
+```
+
+The engine-side debug SPI/capture machinery remains compiled into the engine, but without `artemis-debug-http` no HTTP service is discovered or started.
 
 Useful properties:
 
