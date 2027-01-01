@@ -173,6 +173,22 @@ public class G3PakTests {
             check("xlmsh bounding box", lodBox != null && Math.abs(lodBox[0] + 718.7734f) < 0.01f
                 && Math.abs(lodBox[3] - 839.9609f) < 0.01f && Math.abs(lodBox[5] - 1207.4033f) < 0.01f,
                 lodBox == null ? "missing" : lodBox[0] + " " + lodBox[3] + " " + lodBox[5]);
+
+            Xcmsh smallHouse = Xcmsh.parse(meshes.read(
+                "G3_Objects_Myrtana_Buildings_01/G3_Myrtana_House_Small_01.xcmsh"));
+            Xcmsh.MeshElement roof = smallHouse.elements().get(1);
+            check("small house roof material", "G3_Architecture_Roofshingle_01_A.xshmat".equals(roof.materialName()),
+                roof.materialName());
+            float[] roofNormals = roof.normals();
+            int roofUp = 0, roofDown = 0;
+            for (int i = 0; i < roof.vertexCount(); i++) {
+                float ny = roofNormals[i * 3 + 1];
+                if (ny > 0.5f) roofUp++;
+                else if (ny < -0.5f) roofDown++;
+            }
+            check("thatch roof contains opposing underside sheets",
+                roofUp > roof.vertexCount() / 8 && roofDown > roof.vertexCount() / 4,
+                "up " + roofUp + " down " + roofDown + " vertices " + roof.vertexCount());
         }
 
         try (G3Vfs meshPatches = G3Vfs.open(data, java.util.List.of("_compiledMesh"))) {
@@ -369,6 +385,11 @@ public class G3PakTests {
                     && wallGraph.first.colorTexture.endsWith("G3_Nature_Wall_Stone_01_Diffuse_01.tga"),
                     wallGraph.first.colorTexture + " blend " + wallGraph.vertexAlphaBlend);
             }
+
+            Xshmat roofshingle = Xshmat.parse(materials.read("G3_Architecture_Roofshingle_01_A.xshmat"));
+            check("thatch roof material is opaque", roofshingle.blendMode() == 0 && roofshingle.maskReference() == 0,
+                "blend " + roofshingle.blendMode() + " mask " + roofshingle.maskReference());
+            check("thatch roof material shader", "eCShaderDefault".equals(roofshingle.shaderClass()), roofshingle.shaderClass());
 
             Xshmat grass = Xshmat.parse(materials.read("G3_Nature_Ground_Grass_01_A.xshmat"));
             Xshmat.DiffuseGraph grassGraph = grass.diffuseGraph();

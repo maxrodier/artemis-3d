@@ -366,6 +366,19 @@ public class WorldRenderer {
         return ms.treeLevels != null ? ms.treeLevels : ms.meshLevels;
     }
 
+    /**
+     * Thin vegetation and camera/impostor cards are intended to remain visible from
+     * either side. Solid static architecture uses the culled pipeline instead: the
+     * original meshes stack hidden underside sheets (notably thatch) just above some
+     * outer sheets, and rendering both sides lets those hidden sheets win depth.
+     */
+    static boolean twoSidedRange(MeshSet ms, Material material, int lod) {
+        if (ms.paintedVegetation) return true;
+        if ((material.graphMode & (16 | 64 | 128)) != 0) return true;
+        if (ms.treeLevels != null) return lod == ms.treeMeshCount;
+        return ms.meshLevels == null && ms.lod2 != null && lod == 2;
+    }
+
     // Adanos static_cull_dx12.hlsl meshLodStage thresholds. Projected area is
     // pi * (sphereRadius / cameraDistance)^2, dimensionless in either cm or m.
     private static final float[] MESH_LOD_AREAS = {
@@ -472,6 +485,7 @@ public class WorldRenderer {
     public RecordStats record(MemoryStack stack, SecondaryCommandBuffer cb, ShaderProgram shaderProgram,
                        DescriptorSet[] frameSets, int frameIndex, float time, int passMask, int meshBegin, int meshEnd, int meshStride) {
         GraphicsPipeline pipeline = shaderProgram.getGraphicsPipeline();
+        GraphicsPipeline twoSidedPipeline = ((ca.artemis.engine.render.entity.EntityShaderProgram) shaderProgram).getTwoSidedPipeline();
         GraphicsPipeline blendPipeline = ((ca.artemis.engine.render.entity.EntityShaderProgram) shaderProgram).getBlendPipeline();
         GraphicsPipeline additivePipeline = ((ca.artemis.engine.render.entity.EntityShaderProgram) shaderProgram).getAdditivePipeline();
         long layout = pipeline.getPipelineLayout();
@@ -517,7 +531,8 @@ public class WorldRenderer {
                     Material material = mats.materials.get(g.rangeMaterial[r]);
                     boolean forwardRange = material.blend || g.rangeMaterial[r] == mats.waterMaterialIndex;
                     if (forwardRange != (blendPass == 1)) continue;
-                    GraphicsPipeline wantedPipeline = blendPass == 0 ? pipeline
+                    GraphicsPipeline wantedPipeline = blendPass == 0
+                        ? (twoSidedRange(ms, material, lod) && twoSidedPipeline != null ? twoSidedPipeline : pipeline)
                         : material.additive && additivePipeline != null ? additivePipeline : blendPipeline;
                     if (wantedPipeline != boundPipeline) {
                         cb.bindPipelineCmd(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, wantedPipeline);

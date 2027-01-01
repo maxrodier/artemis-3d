@@ -83,6 +83,10 @@ public class EntityShaderProgram extends ShaderProgram {
         };
     }
 
+    // Thin vegetation/cards remain two-sided in the G-buffer; solid static architecture uses
+    // the main back-face-culled pipeline so hidden underside sheets cannot occlude their top sheets.
+    private GraphicsPipeline twoSidedPipeline;
+
     // blend pass pipeline: identical except depth writes OFF, so translucent surfaces
     // (cobwebs, flags, hair) never cull geometry drawn after them
     private GraphicsPipeline blendPipeline;
@@ -108,6 +112,10 @@ public class EntityShaderProgram extends ShaderProgram {
     public DescriptorSetLayout getLightLayout() { return lightLayout; }
     public DescriptorPool getLightPool() { return lightPool; }
 
+    public GraphicsPipeline getTwoSidedPipeline() {
+        return twoSidedPipeline;
+    }
+
     public GraphicsPipeline getBlendPipeline() {
         return blendPipeline;
     }
@@ -119,6 +127,7 @@ public class EntityShaderProgram extends ShaderProgram {
     @Override
     public void close() throws Exception {
         VulkanDevice device = context.getDevice();
+        if (twoSidedPipeline != null) twoSidedPipeline.close();
         if (blendPipeline != null) blendPipeline.close();
         if (additivePipeline != null) additivePipeline.close();
         if (lightPipeline != null) lightPipeline.close();
@@ -222,6 +231,8 @@ public class EntityShaderProgram extends ShaderProgram {
 
         blendPipeline = buildPipelineForSubpass(device, renderPass, 2, false, true);
         additivePipeline = buildPipelineForSubpass(device, renderPass, 2, false, true, true);
+        if (twoSidedPipeline != null) twoSidedPipeline.close();
+        twoSidedPipeline = buildPipelineForSubpass(device, renderPass, 0, true, false, false, VK11.VK_CULL_MODE_NONE);
         if (skinnedPipeline != null) skinnedPipeline.close();
         this.skinnedPipeline = buildSkinnedPipeline(device, renderPass);
         return buildPipelineForSubpass(device, renderPass, 0, true, false);
@@ -233,6 +244,11 @@ public class EntityShaderProgram extends ShaderProgram {
     }
 
     private GraphicsPipeline buildPipelineForSubpass(VulkanDevice device, RenderPass renderPass, int subpass, boolean depthWrite, boolean forward, boolean additive) {
+        return buildPipelineForSubpass(device, renderPass, subpass, depthWrite, forward, additive,
+            subpass == 0 ? VK11.VK_CULL_MODE_BACK_BIT : VK11.VK_CULL_MODE_NONE);
+    }
+
+    private GraphicsPipeline buildPipelineForSubpass(VulkanDevice device, RenderPass renderPass, int subpass, boolean depthWrite, boolean forward, boolean additive, int cullMode) {
         SurfaceSupportDetails surface = context.getSurfaceSupportDetails();
         ColorBlendState blend = new ColorBlendState();
         if (forward) {
@@ -263,7 +279,12 @@ public class EntityShaderProgram extends ShaderProgram {
                 .addViewport(new ViewportState.Viewport(0, 0, surface.getSurfaceExtent().width(), surface.getSurfaceExtent().height(), 0.0f, 1.0f))
                 .addScissors(new ViewportState.Scissor(0, 0, surface.getSurfaceExtent().width(), surface.getSurfaceExtent().height())))
             .setRasterizationState(new RasterizationState()
-                .setCullMode(VK11.VK_CULL_MODE_NONE)
+                // Gothic's static world rasterizes one-sided (the original world visual
+                // uses D3DCULL_CW). This is load-bearing for stacked thatch sheets:
+                // downward-facing underside cards sit centimetres above some top sheets
+                // and must not win the depth test from outside. Keep the forward/blend
+                // pass two-sided for foliage, cloth, cobwebs and water.
+                .setCullMode(cullMode)
                 .setFrontFace(VK11.VK_FRONT_FACE_COUNTER_CLOCKWISE)
                 .setDepthBiasEnable(true))
             .setDepthStencilState(new DepthStencilState()
