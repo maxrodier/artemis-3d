@@ -53,20 +53,16 @@ A linear extrapolation to 1.23 million placements is not a precise prediction, b
 
 `MeshSet` now has populated `cellFirst`, `cellCount`, and `cellSphere` tables: instances are reordered at load time into contiguous conservative 100 m sector-cell runs without duplicating geometry. Classification uses those cells for coarse frustum/light-volume rejection before scanning their instances. This is only the first spatial step — the mesh-set list itself is still monolithic and global, so full-world streaming still needs sector-local ownership rather than one global archetype list.
 
-### Instance buffers scale with total population
+### CPU instance data scales with total population; scratch streams are now bounded
 
-The per-frame visible-instance streams are sized from total loaded instances. At full-world scale, the rough fixed cost would be:
+The persistent CPU-side `MeshSet` instance data still scales with loaded population. At full-world scale it would be roughly:
 
 ```text
 CPU MeshSet instance data:
   1.23m x 20 floats x 4 bytes       approximately 98 MB
-
-per-frame scratch stream:
-  1.23m x 32 floats x 4 bytes       approximately 157 MB
-  x 2 frames in flight              approximately 314 MB
 ```
 
-This is before tree LOD expansion, geometry, textures, impostors, shadow streams, or temporary scan objects. It is wasteful even when it fits.
+The per-frame visible-instance scratch stream no longer scales that way. It is a bounded compaction buffer controlled by `artemis.instanceStreamCapacity` (default 65,536 output instances, about 4 MiB per frame-in-flight), with deterministic overflow accounting. The fixed shadow-caster streams were already bounded at 150,000 instances per cascade and now report occupancy/overflow explicitly. This removes the former hundreds-of-MiB full-world scratch-stream failure mode, but it does not solve resident CPU instance data, geometry, textures, impostors, or scan-time objects.
 
 ### Geometry and texture memory are too large for monolithic upload
 
@@ -484,6 +480,35 @@ Validation:
 - shadow casters are identical in test sectors compared with exhaustive validation mode;
 - selected-light sets are stable under camera movement and match exhaustive validation;
 - stream overflow is measurable and cannot silently drop content.
+
+#### Phase 5 implementation status
+
+Implemented:
+
+- the main visible-instance stream is now a bounded contiguous compaction buffer rather than a total-population partition layout;
+- `artemis.instanceStreamCapacity` controls the budget (default 65,536 output instances); zero or negative values select the exact worst-case requirement for the currently loaded fixed region;
+- LOD-chain crossfade copies are included in worst-case sizing, and overflow is counted/reported instead of wrapping or corrupting spans;
+- classification uses a two-pass cull/count/compact structure so all mesh LOD spans are contiguous inside the bounded stream;
+- shadow streams report scanned cells/instances, occupancy, and overflow; coarse sector-cell rejection is active for caster collection;
+- all 4,985 authored light records remain resident, but normal selection uses a 64 m spatial grid. Candidate order is sorted before selection, preserving the previous exhaustive ordering semantics exactly;
+- `artemis.spatialLights=false` provides the exhaustive light-selection validation path, and `artemis.instanceCells=false` provides the exhaustive geometry/shadow validation path;
+- counters now cover visible source instances, stream occupancy, scanned instances/cells, overflow, selected lights, and scanned light candidates.
+
+Measured fixed-region validation:
+
+- fixed-route capture difference remains negligible (about 0.003 mean absolute 8-bit channel units, no pixels above 10);
+- validation-enabled smoke run: zero validation lines;
+- forced capacity 1,000 produced deterministic reported overflow of 11,626 instances with no crash or validation failure;
+- light selection at the Faring start view selected the same 10 lights while scanning 138 candidates instead of 4,985;
+- exhaustive light mode selected the same 10 lights while scanning all 4,985;
+- cascade-0 shadow output in the test view was identical with and without instance cells (5 instances); scanned instances fell from 15,687 exhaustive to 1,951 with cells.
+
+Remaining gaps:
+
+- scanning still walks the global mesh-set list even when cells reject most instance payloads;
+- overflow policy is deterministic first-in-stream-order eviction, not yet distance/importance aware;
+- shadow-cell equivalence has only spot validation, not an automated multi-cascade golden test;
+- persistent CPU-side instance data still scales with total resident population until sector streaming lands.
 
 Exit criteria:
 

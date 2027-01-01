@@ -22,9 +22,9 @@ import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
 import ca.artemis.engine.render.vulkan.ShaderProgram;
 
 /**
- * Per-frame world rendering state: frustum-culled instance streams (LOD0 forward /
- * LOD1 backward / impostors in their own region), the draw recording with the
- * opaque-then-blend global ordering, and the sun shadow cascade caster streams.
+ * Per-frame world rendering state: frustum-culled visible instances compacted into
+ * bounded contiguous spans, the draw recording with the opaque-then-blend global
+ * ordering, and the sun shadow cascade caster streams.
  * Instance transforms never change after loading; every frame {@link #classify}
  * rewrites the visible subset into this frame's mapped buffer.
  */
@@ -67,8 +67,9 @@ public class WorldRenderer {
     private long[][] shadowAllocations;
     private Span[][][] shadowSpans;     // [frame][cascade][meshSet * 2 + lod]
     private int totalInstances;
-    private int[] levelBase;                       // per meshSet: float offset of its per-level tree regions
+    private int streamCapacityInstances;
     private final int[] levelInstanceCount = new int[SPAN_STRIDE];
+    private final int[] spanWriteCount = new int[SPAN_STRIDE];
 
     // spans[frameIndex][meshSetIndex * 3 + lod] -> visible span in that frame's stream
     private final Span[][] spans = new Span[RenderingEngine.MAX_FRAMES_IN_FLIGHT][];
@@ -90,15 +91,18 @@ public class WorldRenderer {
 
     public void allocateStreams(int totalInstances) {
         this.totalInstances = totalInstances;
-        int floats = totalInstances * 32; // [0,total*16): lod0 up / lod1 down; [total*16, total*32): lod2
-        levelBase = new int[meshSets.size()];
-        for (int mi = 0; mi < meshSets.size(); mi++) {
-            MeshSet ms = meshSets.get(mi);
-            GpuMesh[] levels = renderLevels(ms);
-            if (levels == null) continue;
-            levelBase[mi] = floats;
-            floats += levels.length * ms.instanceCount * 16; // [level][instance] slices
+        long requiredInstances = 0;
+        for (MeshSet ms : meshSets) {
+            ms.drawKind = new byte[ms.instanceCount];
+            ms.visibleIndices = new int[ms.instanceCount];
+            // LOD chains can emit both sides of a crossfade; single-level chains emit at most one copy.
+            requiredInstances += (renderLevels(ms) != null ? 2L : 1L) * ms.instanceCount;
         }
+        int configuredCapacity = Integer.getInteger("artemis.instanceStreamCapacity", 65_536);
+        streamCapacityInstances = configuredCapacity <= 0
+            ? (int) Math.min(Integer.MAX_VALUE, requiredInstances)
+            : (int) Math.min(requiredInstances, configuredCapacity);
+        int floats = streamCapacityInstances * 16;
         instanceBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
         instanceViews = new FloatBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
         instanceAllocations = new long[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
@@ -138,8 +142,12 @@ public class WorldRenderer {
             spans[f] = new Span[meshSets.size() * SPAN_STRIDE];
             for (int i = 0; i < spans[f].length; i++) spans[f][i] = new Span();
         }
+        if (streamCapacityInstances < requiredInstances) {
+            System.out.println("[world] instance stream capacity " + streamCapacityInstances
+                + " instances for worst-case population " + requiredInstances
+                + "; overflow will be dropped deterministically");
+        }
     }
-
 
     // ---------- per-frame classification ----------
 
@@ -165,153 +173,185 @@ public class WorldRenderer {
         float cosY = (float) (1.0 / Math.sqrt(1.0 + tanHalfFovY * tanHalfFovY));
         float sinY = tanHalfFovY * cosY;
 
-        int visibleTrees = 0;
         float now = (float) ((System.nanoTime() - CLOCK_ZERO) / 1e9);
-        int front = 0;                    // LOD0 write cursor (floats)
-        int back = totalInstances * 16;   // LOD1 write cursor (floats, grows downward)
-        int imp = totalInstances * 16;    // LOD2 (impostor) write cursor, own region
+        int scannedCells = 0;
+        int scannedInstances = 0;
+        int visibleSources = 0;
+        int streamCursor = 0;
+        int streamOverflow = 0;
+        boolean streamFullyOccupied = false;
 
+        // First pass: cull once, compact visible source indices, update LOD/crossfade
+        // state, and count the exact number of output instances required per span.
         for (int mi = 0; mi < meshSets.size(); mi++) {
             MeshSet ms = meshSets.get(mi);
             float[] inst = ms.instances;
             int n = ms.instanceCount;
             boolean hasLod1 = ms.lod1 != null;
+            GpuMesh[] levels = renderLevels(ms);
 
-            int base = mi * SPAN_STRIDE;
-            int lod0Start = front;
-            int lod2Start = imp;
-            int cnt2 = 0;
-            int lod1Start = back;
-            int cnt0 = 0, cnt1 = 0;
-
-            if (renderLevels(ms) != null) java.util.Arrays.fill(levelInstanceCount, 0);
+            java.util.Arrays.fill(levelInstanceCount, 0);
+            ms.visibleCount = 0;
             int cells = ms.cellFirst != null ? ms.cellFirst.length : 1;
             for (int c = 0; c < cells; c++) {
-              int iBeg = 0, iEnd = n;
-              if (ms.cellFirst != null) {
-                float[] cs = ms.cellSphere;
-                float cpx = cs[c*4], cpy = cs[c*4+1], cpz = cs[c*4+2], cr = cs[c*4+3];
-                float cvx = view[0]*cpx + view[4]*cpy + view[8]*cpz + view[12];
-                float cvy = view[1]*cpx + view[5]*cpy + view[9]*cpz + view[13];
-                float cvz = view[2]*cpx + view[6]*cpy + view[10]*cpz + view[14];
-                float ct = -cvz;
-                if (ct + cr < zNear || ct - cr > zFar) continue;
-                if (-cosX*cvx - sinX*cvz < -cr) continue;
-                if ( cosX*cvx - sinX*cvz < -cr) continue;
-                if (-cosY*cvy - sinY*cvz < -cr) continue;
-                if ( cosY*cvy - sinY*cvz < -cr) continue;
-                iBeg = ms.cellFirst[c]; iEnd = iBeg + ms.cellCount[c];
-              }
-              for (int i = iBeg; i < iEnd; i++) {
-                int s = i * 20;
-                // world-space bounds center + radius (precomputed at load)
-                float px = inst[s+16], py = inst[s+17], pz = inst[s+18];
-                float radius = inst[s+19];
+                int iBeg = 0, iEnd = n;
+                if (ms.cellFirst != null) {
+                    float[] cs = ms.cellSphere;
+                    float cpx = cs[c*4], cpy = cs[c*4+1], cpz = cs[c*4+2], cr = cs[c*4+3];
+                    float cvx = view[0]*cpx + view[4]*cpy + view[8]*cpz + view[12];
+                    float cvy = view[1]*cpx + view[5]*cpy + view[9]*cpz + view[13];
+                    float cvz = view[2]*cpx + view[6]*cpy + view[10]*cpz + view[14];
+                    float ct = -cvz;
+                    if (ct + cr < zNear || ct - cr > zFar) continue;
+                    if (-cosX*cvx - sinX*cvz < -cr) continue;
+                    if ( cosX*cvx - sinX*cvz < -cr) continue;
+                    if (-cosY*cvy - sinY*cvz < -cr) continue;
+                    if ( cosY*cvy - sinY*cvz < -cr) continue;
+                    iBeg = ms.cellFirst[c]; iEnd = iBeg + ms.cellCount[c];
+                }
+                scannedCells++;
+                for (int i = iBeg; i < iEnd; i++) {
+                    scannedInstances++;
+                    int src = i * 20;
+                    // world-space bounds center + radius (precomputed at load)
+                    float px = inst[src+16], py = inst[src+17], pz = inst[src+18];
+                    float radius = inst[src+19];
 
-                // world -> view space (rotation+translation part of view matrix)
-                float vx = view[0]*px + view[4]*py + view[8]*pz + view[12];
-                float vy = view[1]*px + view[5]*py + view[9]*pz + view[13];
-                float vz = view[2]*px + view[6]*py + view[10]*pz + view[14];
+                    // world -> view space (rotation+translation part of view matrix)
+                    float vx = view[0]*px + view[4]*py + view[8]*pz + view[12];
+                    float vy = view[1]*px + view[5]*py + view[9]*pz + view[13];
+                    float vz = view[2]*px + view[6]*py + view[10]*pz + view[14];
 
-                float t = -vz; // distance ahead of camera
-                // cull only when the sphere lies ENTIRELY past a plane:
-                // near: far edge (t+r) still closer than near; far: near edge (t-r) beyond far
-                if (t + radius < zNear || t - radius > zFar) continue;
-                // exact sphere-vs-plane frustum test. the previous approximation
-                // (|vx| < t*tanX + radius) wrongly culled large geometry once its
-                // center passed behind the camera plane, because negative t
-                // SHRANK the allowance — visible as terrain vanishing at screen edges
-                if (-cosX*vx - sinX*vz < -radius) continue; // right plane
-                if ( cosX*vx - sinX*vz < -radius) continue; // left plane
-                if (-cosY*vy - sinY*vz < -radius) continue; // top plane
-                if ( cosY*vy - sinY*vz < -radius) continue; // bottom plane
+                    float t = -vz; // distance ahead of camera
+                    // cull only when the sphere lies ENTIRELY past a plane:
+                    // near: far edge (t+r) still closer than near; far: near edge (t-r) beyond far
+                    if (t + radius < zNear || t - radius > zFar) continue;
+                    // exact sphere-vs-plane frustum test. the previous approximation
+                    // (|vx| < t*tanX + radius) wrongly culled large geometry once its
+                    // center passed behind the camera plane, because negative t
+                    // SHRANK the allowance — visible as terrain vanishing at screen edges
+                    if (-cosX*vx - sinX*vz < -radius) continue; // right plane
+                    if ( cosX*vx - sinX*vz < -radius) continue; // left plane
+                    if (-cosY*vy - sinY*vz < -radius) continue; // top plane
+                    if ( cosY*vy - sinY*vz < -radius) continue; // bottom plane
 
-                float dx = px - camX, dy = py - camY, dz = pz - camZ;
-                float d2 = dx*dx + dy*dy + dz*dz;
-                GpuMesh[] levels = renderLevels(ms);
-                if (levels != null) {
-                    if (radius * radius < CULL_SCREEN_RATIO * CULL_SCREEN_RATIO * d2) continue;
-                    int sel = ms.treeLevels != null ? treeLevel(ms, i, radius, d2) : meshLevel(ms, i, radius, d2);
-                    boolean forced = ms.treeLevels != null ? TREE_LOD_FORCE >= 0 : MESH_LOD_FORCE >= 0;
-                    int cur = ms.lodState[i];
-                    int from = -1;
-                    float prog = 1f;
-                    if (forced || FADE_SECONDS <= 0f || cur < 0 || ms.lodSeen[i] < 0f || now - ms.lodSeen[i] > 0.5f) {
-                        ms.lodState[i] = (byte) sel;
-                        ms.lodFadeFrom[i] = -1;
-                        cur = sel;
-                    } else {
-                        from = ms.lodFadeFrom[i];
-                        float p = from >= 0 ? Math.min(1f, (now - ms.lodFadeStart[i]) / FADE_SECONDS) : 1f;
-                        if (p >= 1f) from = -1;
-                        if (sel != cur) {
-                            if (from < 0) { from = cur; ms.lodFadeStart[i] = now; }
-                            else if (sel == from) { from = cur; ms.lodFadeStart[i] = now - (1f - p) * FADE_SECONDS; }
-                            else { if (p >= 0.5f) from = cur; ms.lodFadeStart[i] = now; }
-                            cur = sel;
+                    float dx = px - camX, dy = py - camY, dz = pz - camZ;
+                    float d2 = dx*dx + dy*dy + dz*dz;
+                    if (levels != null) {
+                        if (radius * radius < CULL_SCREEN_RATIO * CULL_SCREEN_RATIO * d2) continue;
+                        int sel = ms.treeLevels != null ? treeLevel(ms, i, radius, d2) : meshLevel(ms, i, radius, d2);
+                        boolean forced = ms.treeLevels != null ? TREE_LOD_FORCE >= 0 : MESH_LOD_FORCE >= 0;
+                        int cur = ms.lodState[i];
+                        int from = -1;
+                        if (forced || FADE_SECONDS <= 0f || cur < 0 || ms.lodSeen[i] < 0f || now - ms.lodSeen[i] > 0.5f) {
                             ms.lodState[i] = (byte) sel;
+                            ms.lodFadeFrom[i] = -1;
+                        } else {
+                            from = ms.lodFadeFrom[i];
+                            float prog = from >= 0 ? Math.min(1f, (now - ms.lodFadeStart[i]) / FADE_SECONDS) : 1f;
+                            if (prog >= 1f) from = -1;
+                            if (sel != cur) {
+                                if (from < 0) { from = cur; ms.lodFadeStart[i] = now; }
+                                else if (sel == from) { from = cur; ms.lodFadeStart[i] = now - (1f - prog) * FADE_SECONDS; }
+                                else { if (prog >= 0.5f) from = cur; ms.lodFadeStart[i] = now; }
+                                ms.lodState[i] = (byte) sel;
+                            }
+                            ms.lodFadeFrom[i] = (byte) from;
                         }
-                        ms.lodFadeFrom[i] = (byte) from;
-                        if (from >= 0) prog = Math.min(1f, (now - ms.lodFadeStart[i]) / FADE_SECONDS);
-                    }
-                    ms.lodSeen[i] = now;
-                    int slot = levelBase[mi] + (cur * n + levelInstanceCount[cur]) * 16;
-                    out.put(slot, inst, s, 16);
-                    out.put(slot + 3, from >= 0 ? 1f + prog : 0f);
-                    levelInstanceCount[cur]++;
-                    if (from >= 0) {
-                        slot = levelBase[mi] + (from * n + levelInstanceCount[from]) * 16;
-                        out.put(slot, inst, s, 16);
-                        out.put(slot + 3, -(1f + prog));
-                        levelInstanceCount[from]++;
-                    }
-                    continue;
-                }
-                if (ms.lod2 != null) {
-                    if (radius * radius < IMPOSTOR_SCREEN_RATIO * IMPOSTOR_SCREEN_RATIO * d2) {
-                        out.put(imp, inst, s, 16);
-                        imp += 16;
-                        cnt2++;
+                        ms.lodSeen[i] = now;
+                        ms.visibleIndices[ms.visibleCount++] = i;
+                        visibleSources++;
+                        levelInstanceCount[ms.lodState[i]]++;
+                        if (ms.lodFadeFrom[i] >= 0) {
+                            levelInstanceCount[ms.lodFadeFrom[i]]++;
+                        }
                         continue;
                     }
-                }
-                if (ms.lod2 == null && radius * radius < CULL_SCREEN_RATIO * CULL_SCREEN_RATIO * d2) continue;
-                if (hasLod1) {
-                    if (d2 > LOD_DISTANCE * LOD_DISTANCE || radius * radius < LOD_SCREEN_RATIO * LOD_SCREEN_RATIO * d2) {
-                        back -= 16;
-                        out.put(back, inst, s, 16);
-                        cnt1++;
+
+                    int spanIndex = 0;
+                    if (ms.lod2 != null && radius * radius < IMPOSTOR_SCREEN_RATIO * IMPOSTOR_SCREEN_RATIO * d2) {
+                        spanIndex = 2;
+                    } else if (ms.lod2 == null && radius * radius < CULL_SCREEN_RATIO * CULL_SCREEN_RATIO * d2) {
                         continue;
+                    } else if (hasLod1 && (d2 > LOD_DISTANCE * LOD_DISTANCE
+                            || radius * radius < LOD_SCREEN_RATIO * LOD_SCREEN_RATIO * d2)) {
+                        spanIndex = 1;
                     }
+                    ms.drawKind[i] = (byte) (spanIndex + 1);
+                    ms.visibleIndices[ms.visibleCount++] = i;
+                    visibleSources++;
+                    levelInstanceCount[spanIndex]++;
                 }
-                out.put(front, inst, s, 16);
-                front += 16;
-                cnt0++;
-              }
             }
 
-            sp[base].offset = lod0Start; sp[base].count = cnt0;
-            sp[base + 1].offset = back;   sp[base + 1].count = cnt1;
-            sp[base + 2].offset = lod2Start; sp[base + 2].count = cnt2;
-            GpuMesh[] meshSetLevels = renderLevels(ms);
-            if (meshSetLevels != null) {
-                for (int lv = 0; lv < SPAN_STRIDE; lv++) {
-                    boolean has = lv < meshSetLevels.length;
-                    sp[base + lv].offset = has ? levelBase[mi] + lv * n * 16 : 0;
-                    sp[base + lv].count = has ? levelInstanceCount[lv] : 0;
-                    if (has) visibleTrees += levelInstanceCount[lv];
+            // Second pass for this mesh set: assign contiguous bounded spans, then copy only
+            // the compacted visible list. Span ordering is deterministic; when the configured
+            // capacity is exhausted, later instances/spans are dropped rather than wrapping.
+            int base = mi * SPAN_STRIDE;
+            int cursorBeforeMesh = streamCursor;
+            for (int lv = 0; lv < SPAN_STRIDE; lv++) {
+                int count = 0;
+                if (levels != null) {
+                    count = lv < levels.length ? levelInstanceCount[lv] : 0;
+                } else if (lv < 3) {
+                    count = levelInstanceCount[lv];
                 }
+                int writable = Math.min(count, streamCapacityInstances - streamCursor);
+                sp[base + lv].offset = streamCursor * 16;
+                sp[base + lv].count = writable;
+                streamCursor += writable;
+                streamOverflow += count - writable;
+                spanWriteCount[lv] = 0;
+            }
+
+            for (int vi = 0; vi < ms.visibleCount; vi++) {
+                int i = ms.visibleIndices[vi];
+                int src = i * 20;
+                if (levels != null) {
+                    int cur = ms.lodState[i];
+                    int from = ms.lodFadeFrom[i];
+                    float prog = from >= 0 ? Math.min(1f, (now - ms.lodFadeStart[i]) / FADE_SECONDS) : 1f;
+                    int dstSpan = base + cur;
+                    if (spanWriteCount[cur] < sp[dstSpan].count) {
+                        int slot = sp[dstSpan].offset + spanWriteCount[cur] * 16;
+                        out.put(slot, inst, src, 16);
+                        out.put(slot + 3, from >= 0 ? 1f + prog : 0f);
+                        spanWriteCount[cur]++;
+                    }
+                    if (from >= 0) {
+                        dstSpan = base + from;
+                        if (spanWriteCount[from] < sp[dstSpan].count) {
+                            int slot = sp[dstSpan].offset + spanWriteCount[from] * 16;
+                            out.put(slot, inst, src, 16);
+                            out.put(slot + 3, -(1f + prog));
+                            spanWriteCount[from]++;
+                        }
+                    }
+                } else {
+                    int spanIndex = ms.drawKind[i] - 1;
+                    int dstSpan = base + spanIndex;
+                    if (spanWriteCount[spanIndex] < sp[dstSpan].count) {
+                        int slot = sp[dstSpan].offset + spanWriteCount[spanIndex] * 16;
+                        out.put(slot, inst, src, 16);
+                        spanWriteCount[spanIndex]++;
+                    }
+                }
+            }
+            if (cursorBeforeMesh == streamCursor && ms.visibleCount != 0) {
+                // Keep the invariant explicit for future streaming diagnostics: a visible mesh
+                // may contribute no bytes only when the global bounded stream is already full.
+                streamFullyOccupied = true;
             }
         }
 
         // ensure GPU sees the writes (CPU_TO_GPU may be non-coherent)
         Vma.vmaFlushAllocation(allocator.getHandle(), instanceAllocations[frameIndex], 0, VK11.VK_WHOLE_SIZE);
 
-        int visible = front / 16 + (totalInstances * 16 - back) / 16 + (imp - totalInstances * 16) / 16 + visibleTrees;
         classifyNanos += System.nanoTime() - t0;
         if (++classifyFrames % 300 == 0) {
-            System.out.printf("[world] classify %.1f ms, visible %d/%d instances%n",
-                classifyNanos / 1e6 / classifyFrames, visible, totalInstances);
+            System.out.printf("[world] classify %.1f ms, sources %d/%d, stream %d/%d, scanned %d instances in %d cells, overflow %d%s%n",
+                classifyNanos / 1e6 / classifyFrames, visibleSources, totalInstances, streamCursor, streamCapacityInstances,
+                scannedInstances, scannedCells, streamOverflow, streamFullyOccupied ? ", saturated" : "");
             classifyNanos = 0; classifyFrames = 0;
         }
     }
@@ -544,6 +584,7 @@ public class WorldRenderer {
         FloatBuffer out = shadowViews[frame][cascade];
         Span[] sp = shadowSpans[frame][cascade];
         int front = 0, back = SHADOW_CAP * 16;
+        int scannedCells = 0, scannedInstances = 0, overflow = 0;
         for (int mi = 0; mi < meshSets.size(); mi++) {
             MeshSet ms = meshSets.get(mi);
             if (ms.backdrop || !ms.hasOpaque) {
@@ -563,12 +604,14 @@ public class WorldRenderer {
                     if (!inLightBox(lv, cpx, cpy, cpz, cr, half, dFar)) continue;
                     iBeg = ms.cellFirst[c]; iEnd = iBeg + ms.cellCount[c];
                 }
+                scannedCells++;
                 for (int i = iBeg; i < iEnd; i++) {
+                    scannedInstances++;
                     int s = i * 20;
                     float px = inst[s+16], py = inst[s+17], pz = inst[s+18], r = inst[s+19];
                     if (r < minRadius) continue;
                     if (!inLightBox(lv, px, py, pz, r, half, dFar)) continue;
-                    if (front + 16 > back - 16) continue; // stream full
+                    if (front + 16 > back - 16) { overflow++; continue; } // stream full
                     boolean useLod1 = false;
                     if (hasLod1) {
                         float dx = px - camX, dy = py - camY, dz = pz - camZ;
@@ -589,6 +632,10 @@ public class WorldRenderer {
             sp[mi * 2 + 1].offset = back; sp[mi * 2 + 1].count = cnt1;
         }
         Vma.vmaFlushAllocation(allocator.getHandle(), shadowAllocations[frame][cascade], 0, VK11.VK_WHOLE_SIZE);
+        shadowStreamUsed[cascade] = front / 16 + (SHADOW_CAP * 16 - back) / 16;
+        shadowStreamOverflow[cascade] = overflow;
+        shadowScannedInstances[cascade] = scannedInstances;
+        shadowScannedCells[cascade] = scannedCells;
     }
 
     private static boolean inLightBox(float[] lv, float px, float py, float pz, float r, float half, float dFar) {
@@ -656,11 +703,17 @@ public class WorldRenderer {
             }
         }
         if (++shadowStatFrames[cascade] % 120 == 0) {
-            System.out.printf("[shadow] cascade %d: draws=%d instances=%d tris=%.2fM%n", cascade, sDraws, sInst, sTris / 1e6);
+            System.out.printf("[shadow] cascade %d: draws=%d instances=%d tris=%.2fM stream=%d/%d overflow=%d scanned=%d in %d cells%n",
+                cascade, sDraws, sInst, sTris / 1e6, shadowStreamUsed[cascade], SHADOW_CAP,
+                shadowStreamOverflow[cascade], shadowScannedInstances[cascade], shadowScannedCells[cascade]);
         }
     }
 
     private final int[] shadowStatFrames = new int[SHADOW_CASCADES];
+    private final int[] shadowStreamUsed = new int[SHADOW_CASCADES];
+    private final int[] shadowStreamOverflow = new int[SHADOW_CASCADES];
+    private final int[] shadowScannedInstances = new int[SHADOW_CASCADES];
+    private final int[] shadowScannedCells = new int[SHADOW_CASCADES];
 
 
     public void close() {

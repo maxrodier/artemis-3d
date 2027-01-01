@@ -18,6 +18,9 @@ public class MeshSet {
     GpuMesh shadowProxy;       // very coarse mesh for the far shadow cascade, null when none
     float[] instances;         // instanceCount * 20 floats: 16 matrix + world center(3) + world radius
     int instanceCount;
+    byte[] drawKind;           // classify scratch: 0 invisible, otherwise span index + 1 for single-level chains
+    int[] visibleIndices;      // classify scratch: compacted instances visible in the current frame
+    int visibleCount;
     boolean hasOpaque;
     boolean hasBlend;
     boolean backdrop;             // low-detail world backdrop; excluded from sun-shadow caster collection

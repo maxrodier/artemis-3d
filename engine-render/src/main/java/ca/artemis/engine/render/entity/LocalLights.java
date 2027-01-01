@@ -1,6 +1,11 @@
 package ca.artemis.engine.render.entity;
 
 import java.nio.FloatBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
@@ -30,9 +35,15 @@ public class LocalLights implements AutoCloseable {
     private static final float FADE_PER_SECOND = Float.parseFloat(System.getProperty("artemis.lightFadeRate", "6"));
     private static final int FADE_SLOTS = Math.max(0, Math.min(MAX_LIGHTS / 4, Integer.getInteger("artemis.lightFadeSlots", 16)));
     private static final int TARGET_LIGHTS = Math.max(1, MAX_LIGHTS - FADE_SLOTS);
+    private static final float LIGHT_CELL_SIZE = 64f;
+    private static final boolean SPATIAL_SELECTION = Boolean.parseBoolean(System.getProperty("artemis.spatialLights", "true"));
 
     private final float[] data; // count * 8
     private final int count;
+    private final float maxRadius;
+    private final Map<Long, int[]> lightCells;
+    private final int[] candidates;
+    private int lastScannedCount;
     private final VulkanBuffer[] buffers;
     private final FloatBuffer[] views;
     private final long[] allocations;
@@ -55,6 +66,20 @@ public class LocalLights implements AutoCloseable {
         this.allocator = allocator;
         count = lightData.length / FLOATS_PER_LIGHT;
         data = lightData.clone();
+        float radius = 0f;
+        Map<Long, List<Integer>> mutableCells = new HashMap<>();
+        for (int i = 0; i < count; i++) {
+            int o = i * FLOATS_PER_LIGHT;
+            radius = Math.max(radius, data[o + 3]);
+            long key = cellKey(cellCoord(data[o]), cellCoord(data[o + 1]), cellCoord(data[o + 2]));
+            mutableCells.computeIfAbsent(key, unused -> new ArrayList<>()).add(i);
+        }
+        maxRadius = radius;
+        lightCells = new HashMap<>();
+        for (Map.Entry<Long, List<Integer>> entry : mutableCells.entrySet()) {
+            lightCells.put(entry.getKey(), entry.getValue().stream().mapToInt(Integer::intValue).toArray());
+        }
+        candidates = new int[count];
         inTarget = new boolean[count];
         nextTarget = new boolean[count];
         fade = new float[count];
@@ -76,7 +101,7 @@ public class LocalLights implements AutoCloseable {
             }
         }
         System.out.println("[lights] " + count + " authored lights, up to " + TARGET_LIGHTS + " selected within " + MAX_DISTANCE
-            + " m plus " + FADE_SLOTS + " fade-out slots");
+            + " m plus " + FADE_SLOTS + " fade-out slots, spatial=" + SPATIAL_SELECTION);
     }
 
     public VulkanBuffer getBuffer(int frame) { return buffers[frame]; }
@@ -88,10 +113,13 @@ public class LocalLights implements AutoCloseable {
         float dt = lastUpdateNanos == 0 ? 1f / 60f : Math.min(0.25f, (now - lastUpdateNanos) / 1e9f);
         lastUpdateNanos = now;
 
+        int candidateCount = collectCandidates(cx, cy, cz);
+        lastScannedCount = candidateCount;
         int n = 0;
         float worst = Float.MAX_VALUE; // largest hysteresis-adjusted distance currently kept once the list is full
         int worstIdx = -1;
-        for (int i = 0; i < count; i++) {
+        for (int candidate = 0; candidate < candidateCount; candidate++) {
+            int i = candidates[candidate];
             int o = i * FLOATS_PER_LIGHT;
             float dx = data[o] - cx, dy = data[o + 1] - cy, dz = data[o + 2] - cz;
             float d = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) - data[o + 3];
@@ -133,6 +161,46 @@ public class LocalLights implements AutoCloseable {
         out.put(0, uploaded);
         Vma.vmaFlushAllocation(allocator.getHandle(), allocations[frame], 0, VK11.VK_WHOLE_SIZE);
         return uploaded;
+    }
+
+    private int collectCandidates(float cx, float cy, float cz) {
+        if (!SPATIAL_SELECTION) {
+            for (int i = 0; i < count; i++) candidates[i] = i;
+            return count;
+        }
+        float reach = MAX_DISTANCE + maxRadius;
+        int minX = cellCoord(cx - reach), maxX = cellCoord(cx + reach);
+        int minY = cellCoord(cy - reach), maxY = cellCoord(cy + reach);
+        int minZ = cellCoord(cz - reach), maxZ = cellCoord(cz + reach);
+        int candidateCount = 0;
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    int[] cell = lightCells.get(cellKey(x, y, z));
+                    if (cell == null) continue;
+                    for (int light : cell) candidates[candidateCount++] = light;
+                }
+            }
+        }
+        // Numeric ascending order preserves the previous whole-array scan order exactly;
+        // the grid only skips lights that cannot pass the precise distance test.
+        Arrays.sort(candidates, 0, candidateCount);
+        return candidateCount;
+    }
+
+    private static int cellCoord(float v) {
+        return (int) Math.floor(v / LIGHT_CELL_SIZE);
+    }
+
+    private static long cellKey(int x, int y, int z) {
+        // World coordinates are only a few kilometres; 21 biased bits per axis are ample
+        // and avoid allocating key objects in the per-frame query.
+        return (((long) x + 1_000_000) << 42) | (((long) y + 1_000_000) << 21) | ((long) z + 1_000_000);
+    }
+
+    /** Number of authored light records inspected by the most recent selection. */
+    public int getLastScannedCount() {
+        return lastScannedCount;
     }
 
     private void writeLight(FloatBuffer out, int slot, int light, float intensityFade) {

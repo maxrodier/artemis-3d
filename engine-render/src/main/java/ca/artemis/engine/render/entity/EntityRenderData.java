@@ -105,6 +105,7 @@ public class EntityRenderData extends RenderData {
     private final RecordStats opaqueStats = new RecordStats();
     private final RecordStats forwardStats = new RecordStats();
     private int cpuFrames;
+    private int selectedLightCount;
     private ShadowMap shadowMap;
     private SkyBox skyBox;
     private LocalLights localLights;
@@ -707,7 +708,7 @@ public class EntityRenderData extends RenderData {
 
         long t1 = System.nanoTime();
         updateCascades(view, aspect, camPos);
-        localLights.update(getFrameIndex(), camPos[0], camPos[1], camPos[2]);
+        selectedLightCount = localLights.update(getFrameIndex(), camPos[0], camPos[1], camPos[2]);
         long t2 = System.nanoTime();
         updateUniformBuffer(stack, context, view, proj);
         recordSecondaryCommandBuffer(stack, context);
@@ -722,6 +723,8 @@ public class EntityRenderData extends RenderData {
             System.out.printf("[draws] geometry draws=%.0f instances=%.0f tris=%.2fM alpha/blend-tris=%.2fM; forward draws=%.0f instances=%.0f tris=%.2fM%n",
                 opaqueStats.draws / frames, opaqueStats.instances / frames, opaqueStats.tris / frames / 1e6, opaqueStats.alphaTris / frames / 1e6,
                 forwardStats.draws / frames, forwardStats.instances / frames, forwardStats.tris / frames / 1e6);
+            System.out.printf("[lights] selected=%d scanned-candidates=%d%n",
+                selectedLightCount, localLights.getLastScannedCount());
             System.out.printf("[lod] L0 d/i/t=%.0f/%.0f/%.2fM L1=%.0f/%.0f/%.2fM L2=%.0f/%.0f/%.2fM L3=%.0f/%.0f/%.2fM L4=%.0f/%.0f/%.2fM%n",
                 opaqueStats.lodDraws[0] / frames, opaqueStats.lodInstances[0] / frames, opaqueStats.lodTris[0] / frames / 1e6,
                 opaqueStats.lodDraws[1] / frames, opaqueStats.lodInstances[1] / frames, opaqueStats.lodTris[1] / frames / 1e6,
