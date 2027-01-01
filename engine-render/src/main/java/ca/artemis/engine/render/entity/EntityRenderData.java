@@ -448,8 +448,8 @@ public class EntityRenderData extends RenderData {
     private void updateUniformBuffer(MemoryStack stack, VulkanContext context, float[] view, float[] proj) {
         float[] camPos = camera.eye();
         float fogScale = 1f - 0.6f * Math.max(weather.getOvercast(), 0f);
-        float fogNear = RenderConfig.fogNear(world.getWorldSize()) * fogScale * fogScale;
-        float fogFar = (ADANOS_FOG ? RenderConfig.viewEdge(world.getWorldSize()) : RenderConfig.fogFar(world.getWorldSize())) * fogScale;
+        float fogNear = RenderConfig.fogNear() * fogScale * fogScale;
+        float fogFar = (ADANOS_FOG ? RenderConfig.viewEdge() : RenderConfig.fogFar()) * fogScale;
 
         VulkanBuffer ubo = uniformBuffers.get(getFrameIndex());
         PointerBuffer ppData = stack.callocPointer(1);
@@ -668,7 +668,7 @@ public class EntityRenderData extends RenderData {
         float fovDeg = Float.parseFloat(System.getProperty("artemis.fov", RenderConfig.DEFAULT_FOV_DEGREES));
         float[] proj = Matrix4f.reversedPerspectiveInfinite((float) Math.toRadians(fovDeg), aspect, 1.0f);
         float[] camPos = camera.eye();
-        world.classify(view, (float) Math.tan(Math.toRadians(fovDeg * 0.5)), aspect, 1.0f, RenderConfig.farPlane(world.getWorldSize()),
+        world.classify(view, (float) Math.tan(Math.toRadians(fovDeg * 0.5)), aspect, 1.0f, RenderConfig.cpuCullDistance(),
             camPos[0], camPos[1], camPos[2], getFrameIndex());
 
         long t1 = System.nanoTime();
