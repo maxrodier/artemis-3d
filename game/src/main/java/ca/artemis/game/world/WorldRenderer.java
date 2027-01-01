@@ -98,7 +98,7 @@ public class WorldRenderer {
             // LOD chains can emit both sides of a crossfade; single-level chains emit at most one copy.
             requiredInstances += (renderLevels(ms) != null ? 2L : 1L) * ms.instanceCount;
         }
-        int configuredCapacity = Integer.getInteger("artemis.instanceStreamCapacity", 65_536);
+        int configuredCapacity = Integer.getInteger("artemis.instanceStreamCapacity", 131_072);
         streamCapacityInstances = configuredCapacity <= 0
             ? (int) Math.min(Integer.MAX_VALUE, requiredInstances)
             : (int) Math.min(requiredInstances, configuredCapacity);

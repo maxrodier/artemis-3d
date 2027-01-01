@@ -2,15 +2,43 @@
 
 ## Problem statement
 
-Artemis currently loads one configurable Gothic 3 region at startup. It does not stream the world. The visible world therefore ends outside the selected radius, even though the original game presents a continuous landscape approximately 6.9 x 6.5 km across.
+Artemis historically loaded one configurable Gothic 3 region at startup, so the visible world ended outside the selected radius. The current implementation direction is different: load the complete visual world by default, use the original low-detail backdrop continuously, and rely on spatial culling/LOD rather than sector eviction for per-frame scaling.
 
-The correct goal is **not** to make every mesh, texture, plant, and tree in the world simultaneously resident. The goal is a continuous visual world built from:
+The original planning assumption was that the correct goal could **not** be to make every mesh, texture, plant, and tree simultaneously resident. New Phase-0 measurements disproved that assumption for the current target hardware. The near-term goal is therefore a validated **full-resident visual world**:
 
-1. a low-detail world backdrop that can remain resident;
-2. high-detail sectors streamed around the camera;
-3. spatial culling and LOD so per-frame work depends on visible/active content, not total world population.
+1. a low-detail world backdrop that remains resident;
+2. all high-detail world content loaded once at startup;
+3. spatial culling and LOD so per-frame work depends on visible content, not total world population.
+
+Bounded sector streaming remains a useful future memory-scaling architecture, but it is no longer the immediate requirement for a traversable Gothic 3 world. Streaming should be implemented only when measured memory, startup-time, or scalability requirements justify its additional CPU overhead and complexity. The streaming phases later in this document are preserved as that future design rather than current implementation commitments.
 
 This document covers visual world loading and exploration. Gameplay streaming — collision, NPCs, quests, interactive state, scripts, navigation, sound, and dynamic simulation — is explicitly out of scope.
+
+## Phase-0 full-resident measurement update
+
+A warm-index monolithic full-world run (`artemis.originalRadiusSectors=40`, covering every occupied sector on the current patched installation) measured:
+
+```text
+load time:              approximately 7.0 seconds
+mesh sets:                         4,068
+instances/placements:          1,228,888
+materials:                           480
+VMA world-asset allocations:       9,060
+VMA allocation bytes:       about 1.27 GiB
+VMA block bytes:            about 1.39 GiB
+CPU maximum RSS:            about 1.5 GiB
+```
+
+At the fixed Faring vegetation view the full world sustained 60 fps at 1080p in the validation run. Main-camera classification was about 1 ms; the heaviest measured cascade refresh raised combined cascade/shadow classification to roughly 4-5 ms on frames where that cascade was refreshed. Rapid teleports through Myrtana, Nordmar, and Varant validation views remained approximately in the 42-60 fps range at 720p, including capture/teleport artifacts rather than representing a tuned benchmark.
+
+These measurements invalidate the earlier linear extrapolations and the assumption that monolithic residency is impossible on the target machine. They do not prove universal suitability for lower-memory systems, and they do not remove the need for visual validation, shadow tuning, or better backdrop/water rendering.
+
+Immediate direction approved from this evidence:
+
+- make full-resident mode the first-class/default visual world;
+- use it as the correctness reference for any future streaming experiment;
+- prioritize backdrop/water/world-edge correctness and full-world validation;
+- defer asynchronous sector streaming unless a concrete budget requires it.
 
 ## Measured world scale
 
@@ -49,7 +77,7 @@ main classification:   2.5-3.6 ms
 shadow classification: 3.4-3.5 ms
 ```
 
-A linear extrapolation to 1.23 million placements is not a precise prediction, but it is a useful lower-bound warning: tens of milliseconds of CPU work per frame before rendering. This is not viable.
+A linear extrapolation to 1.23 million placements originally suggested tens of milliseconds of CPU work per frame before rendering. Measurements after sector-cell grouping disproved that extrapolation for the camera path: full-world main classification is roughly 1 ms in the Faring validation view because most cell payloads are rejected before instance scans. Shadow cascade classification remains the larger cost, roughly 4-5 ms on frames refreshing the broad cascade, but the full-resident game still sustained 60 fps in the measured view.
 
 `MeshSet` now has populated `cellFirst`, `cellCount`, and `cellSphere` tables: instances are reordered at load time into contiguous conservative 100 m sector-cell runs without duplicating geometry. Classification uses those cells for coarse frustum/light-volume rejection before scanning their instances. This is only the first spatial step — the mesh-set list itself is still monolithic and global, so full-world streaming still needs sector-local ownership rather than one global archetype list.
 
@@ -62,9 +90,9 @@ CPU MeshSet instance data:
   1.23m x 20 floats x 4 bytes       approximately 98 MB
 ```
 
-The per-frame visible-instance scratch stream no longer scales that way. It is a bounded compaction buffer controlled by `artemis.instanceStreamCapacity` (default 65,536 output instances, about 4 MiB per frame-in-flight), with deterministic overflow accounting. The fixed shadow-caster streams were already bounded at 150,000 instances per cascade and now report occupancy/overflow explicitly. This removes the former hundreds-of-MiB full-world scratch-stream failure mode, but it does not solve resident CPU instance data, geometry, textures, impostors, or scan-time objects.
+The per-frame visible-instance scratch stream no longer scales that way. It is a bounded compaction buffer controlled by `artemis.instanceStreamCapacity` (default 131,072 output instances, about 8 MiB per frame-in-flight), with deterministic overflow accounting. The fixed shadow-caster streams were already bounded at 150,000 instances per cascade and now report occupancy/overflow explicitly. This removes the former hundreds-of-MiB full-world scratch-stream failure mode, but it does not solve resident CPU instance data, geometry, textures, impostors, or scan-time objects.
 
-### Geometry and texture memory are too large for monolithic upload
+### Geometry and texture memory are smaller than originally estimated, but still budget-relevant
 
 Measured uncompressed serialized payload sizes for referenced original mesh resources:
 
@@ -74,21 +102,21 @@ xlmsh LOD mesh resources:      88.9 MiB
 combined unique mesh payload: 770.3 MiB
 ```
 
-That excludes runtime conversion overhead, generated SpeedTree geometry, tree impostor atlases, textures, and renderer buffers. The original compressed archive volumes already contain hundreds of MiB of mesh and image data. A monolithic upload is therefore a multi-GB memory and startup-time problem, not just a CPU-culling problem.
+That excludes runtime conversion overhead, generated SpeedTree geometry, tree impostor atlases, textures, and renderer buffers. The original compressed archive volumes already contain hundreds of MiB of mesh and image data. However, direct VMA measurement shows that runtime deduplication and compressed texture uploads keep the complete monolithic world near 1.3 GiB of device allocations on the current machine rather than the originally feared unbounded multi-GB footprint. This is acceptable for the current high-end target but still too much to assume on every system.
 
-### Loaded extent currently controls unrelated visibility parameters
+### Loaded extent must remain independent from visibility parameters
 
-`OriginalWorldLoader.worldSize` is derived from the selected radius. It feeds default far-culling and fog distances through `RenderConfig`. Increasing the radius enough to cover the map would incorrectly increase draw/fog distances as well. These must become independent concepts:
+`OriginalWorldLoader.worldSize` is still derived from the selected radius, but renderer fog and CPU visibility distances are now fixed independent configuration rather than being derived from it. Spawn framing is also clamped so the full resident extent does not move the initial camera kilometres away. Preserve these invariants:
 
 ```text
-resident world extent
-high-detail streaming radius
-low-detail backdrop visibility
-CPU far-culling distance
-fog distance
+resident world extent        metadata only
+high-detail visibility       fixed CPU culling configuration
+low-detail backdrop visibility independent visual/horizon configuration
+fog/aerial perspective        independent configuration
+shadow visibility             independent cascade configuration
 ```
 
-Reversed-Z means depth precision is no longer the primary blocker. Visibility scale and memory ownership are.
+Reversed-Z means depth precision is no longer the primary blocker. Visibility scale, visual correctness, and memory ownership are.
 
 ### The renderer assumes an immutable startup world
 
@@ -144,7 +172,7 @@ World/_Level/G3_World_Oceanmeshes_01/G3_World_Border_01_SpG.node
 
 This strongly suggests the original presentation model: render a coarse world/water backdrop continuously, then stream detailed sectors over it near the camera.
 
-The current loader ignores these files because it scans only `*_CStat.node` and `*_SHyb.node`.
+These files are now loaded as a first backdrop implementation. The remaining work is visual correctness — especially water overlap, clipping, world-edge behavior, and exact coverage rules — not basic discovery.
 
 ## Target architecture
 
@@ -290,12 +318,12 @@ A first backdrop implementation is now in the tree:
 - the four relevant world-level nodes are scanned: low-poly landscape `SpG`, low-poly static-object `SPat`, world-border `SpG`, and oceanmesh `SHyb`;
 - low-poly terrain, low-poly water, low-poly large objects, border geometry, and world ocean meshes are resolved through the original xcmsh/xshmat/ximg path;
 - `worldBakedMatrix` is used for all of these placements. Direct mesh inspection supports the terrain hypothesis: low-poly terrain vertices are already in absolute world coordinates, while low-poly water tiles are local quad geometry placed by their entity transforms;
-- 41 ordinary coastal `CStat` oceanmesh placements are included globally rather than only in the detail radius. This is a temporary scan-time decision because those shaped 150 m sector tiles are part of the continuous coastline;
-- low-poly terrain is suppressed per fragment inside the high-detail landscape coverage square. Entirely covered terrain tiles are skipped on the CPU;
-- low-poly object placements whose centers lie inside the high-detail static coverage square are suppressed. This is intentionally conservative but approximate because object bounds are not yet part of the scan index;
+- ordinary coastal `CStat` oceanmesh and shaped seamesh placements are included globally rather than only in the detail radius. This is a temporary scan-time decision because those coastal water tiles are part of the continuous coastline;
+- low-poly terrain uses a generated 128 x 128 binary coverage mask indexed by global 100 m world cells. While landscape xcmsh resources are parsed for upload, every cell touched by their world-baked geometry bounds is marked; bit-512 backdrop fragments are then suppressed only inside actually resident high-detail landscape cells and only within the camera-dependent fog/view-edge handoff distance. Beyond that distance the same backdrop remains available for the horizon;
+- low-poly object placements remain resident. Near the camera they still use the broader conservative coverage-square handoff because exact object footprints are not yet part of the scan index; beyond the handoff they remain available as distant silhouettes. The Vangard magic barrier is exempt because oracle captures show it as a persistent world-scale effect and no high-detail replacement is currently loaded;
 - backdrop mesh sets are excluded from sun-shadow caster collection;
 - coarse low-poly water is lowered 5 cm below the coplanar detailed ocean surface as a temporary overlap-avoidance measure;
-- ocean/deep-water meshes use a more opaque deep-water approximation than shallow rivers. This is a visual stopgap, not the original reflection/refraction/depth-absorption model.
+- original water facts are now pinned in `G3PakTests`: `world_seamesh` uses opaque blend mode 0, while ocean and river materials use translucent blend mode 2. Sea/deep water is opaque in the current full-resident approximation so coplanar sea/ocean/low-poly layers cannot produce a terrain mosaic; shallow river/lake water uses a distance-dependent absorption proxy. The water shader uses the meshes' authored planar UVs, three scrolled DXT5nm ripple layers, a rippled atmosphere-sky reflection approximation. This remains a visual stopgap, not the original reflection/refraction/depth-absorption model.
 
 Measured patched-archive facts now regression-tested in `G3PakTests`:
 
@@ -313,8 +341,8 @@ Known Phase-2 gaps before this milestone can be called complete:
 
 - water remains a first-order approximation: no scene reflection/refraction, depth absorption, sea swell, foam, sea-shelter mask, or sky-sea continuation past the world edge;
 - the world-border mesh currently resolves to a masked material whose `G3_Misc_Fullalpha_01` texture has zero alpha in the compressed payload, so it renders invisible. Whether that is authored intent, an alpha semantic inversion, or a decoder/material-graph gap remains unresolved;
-- terrain overlap suppression uses a square coverage approximation. Sector-aware streaming should replace it with exact active-sector/cell coverage;
-- object overlap suppression uses entity centers until object bounds are available in the persistent index;
+- terrain coverage is cell- and bounds-aware but still binary at 100 m granularity; it needs oracle validation at coastlines, caves, and cell boundaries;
+- object overlap suppression still uses the broad coverage square until object bounds or a separate detailed-object coverage mask are available in the persistent index;
 - scanning all sector nodes merely to find global ocean tiles and lights is temporary. Phase 3 exists precisely to remove that startup cost.
 
 ### Phase 3 — persistent full-world sector index
@@ -486,7 +514,7 @@ Validation:
 Implemented:
 
 - the main visible-instance stream is now a bounded contiguous compaction buffer rather than a total-population partition layout;
-- `artemis.instanceStreamCapacity` controls the budget (default 65,536 output instances); zero or negative values select the exact worst-case requirement for the currently loaded fixed region;
+- `artemis.instanceStreamCapacity` controls the budget (default 131,072 output instances); zero or negative values select the exact worst-case requirement for the currently loaded fixed region;
 - LOD-chain crossfade copies are included in worst-case sizing, and overflow is counted/reported instead of wrapping or corrupting spans;
 - classification uses a two-pass cull/count/compact structure so all mesh LOD spans are contiguous inside the bounded stream;
 - shadow streams report scanned cells/instances, occupancy, and overflow; coarse sector-cell rejection is active for caster collection;
@@ -516,6 +544,8 @@ Exit criteria:
 - exhaustive validation mode exists for debugging but is not the normal path.
 
 ### Phase 6 — asynchronous upload pipeline and sector streaming
+
+**Current status: deferred.** The full-resident world satisfies the present memory/performance target. This phase remains the correct design if lower memory budgets, faster startup, or larger-than-Gothic worlds become requirements. Do not implement it merely because it was originally planned; measure the need first. The full-resident mode is the reference implementation any future streaming mode must match visually.
 
 #### 6.1 Vulkan streaming prerequisites
 
@@ -576,6 +606,8 @@ Exit criteria:
 
 ### Phase 7 — vegetation-specific streaming
 
+**Current status: deferred with streaming.** Vegetation-specific near-field residency remains the most attractive first streaming experiment because vegetation dominates placement count, but full-resident memory/classification measurements no longer make it urgent.
+
 Painted vegetation needs a dedicated design because it is approximately 86% of full-world placements. The first rule is simple: **grass does not need general sector-scale residency**.
 
 Current high-tier grass is fully faded by 150 m. Vegetation residency should therefore be tied to the active vegetation-quality fade distance plus a streaming margin, not to the much larger static/tree sector radius. Once that rule is applied, most of the million-placement problem disappears from memory and classification concerns.
@@ -602,6 +634,8 @@ Exit criteria:
 - painted vegetation streams as a bounded near-field system without dominating memory or frame time.
 
 ### Phase 8 — tree, material, texture, and light cache lifecycle
+
+**Current status: deferred with streaming.** Global caches are already effectively monolithic and resident. Incremental eviction/reference-counting should be implemented only if streaming is reactivated or memory pressure is measured.
 
 Tasks:
 
@@ -668,7 +702,7 @@ Recommended first implementation sequence:
 
 1. decouple fog/aerial-perspective distances from region and far-culling distances;
 
-2. load the low-poly backdrop and implement sector-coverage overlap suppression;
+2. validate the low-poly backdrop and refine sector-coverage overlap suppression;
 
 3. build the full-world index in a user cache directory;
 
@@ -702,12 +736,13 @@ The visual full-world milestone is complete when:
 
 - visibility distances are independent of loaded-region radius;
 - the low-poly world backdrop, water, and borders are continuous;
-- high-detail sectors stream around the camera without restarting;
-- material descriptors, textures, geometry, and vegetation have explicit streaming lifecycles;
-- runtime uploads are asynchronous and do not block the graphics queue with `vkQueueWaitIdle`;
-- memory use is bounded by configuration and measured with VMA statistics rather than scaling with total world population;
-- classification, shadow-caster collection, and light selection do not scan inactive world content;
-- vegetation residency is bounded by its fade-distance relevance rather than the full sector radius;
+- the default full-resident world remains within the measured CPU/GPU memory budget and sustains the target frame rate in representative town, forest, coast, and map-edge views;
+- visible-instance and shadow streams report zero overflow at their validated capacities;
+- material descriptors, textures, geometry, and vegetation have explicit lifecycles if streaming is later reactivated;
+- runtime uploads are asynchronous and do not block the graphics queue with `vkQueueWaitIdle` if streaming is later reactivated;
+- memory use is bounded by configuration and measured with VMA statistics rather than scaling with total world population if streaming is later reactivated;
+- classification, shadow-caster collection, and light selection do not scan inactive world content under any future streaming mode;
+- vegetation residency is bounded by its fade-distance relevance rather than the full sector radius under any future streaming mode;
 - distant terrain, aerial perspective, and sky remain oracle-plausible;
 - validation-enabled smoke, resize, teleport, and repeated sector-transition tests are clean;
 - fixed-region captures remain regression-tested against pre-streaming references.

@@ -322,6 +322,15 @@ public class G3PakTests {
                     "vertices " + water.vertexCount() + " x " + waterBounds[0] + ".." + waterBounds[3]);
                 check("lowpoly water material", "G3_Myrtana_Water_River_LOWPOLY_01_A.xshmat"
                     .equals(water.elements().get(0).materialName()), water.elements().get(0).materialName());
+
+                Xcmsh sea = Xcmsh.parse(compiledMeshes.read(
+                    "g3_world_sea_01/g3_world_seamesh_001.xcmsh"));
+                Xcmsh.MeshElement seaElement = sea.elements().get(0);
+                check("sea tile material", "G3_Myrtana_Water_Sea_01_A.xshmat"
+                    .equals(seaElement.materialName()), seaElement.materialName());
+                check("sea tile authored planar UVs", seaElement.texCoords() != null
+                    && seaElement.texCoords().length >= 6 && seaElement.texCoords()[0] > 80f,
+                    seaElement.texCoords() == null ? "missing" : "uv0 " + seaElement.texCoords()[0] + "," + seaElement.texCoords()[1]);
             }
         }
 
@@ -381,6 +390,16 @@ public class G3PakTests {
             Xshmat river = Xshmat.parse(materials.read("G3_Myrtana_Water_River_01_A.xshmat"));
             check("river water shader class", "eCShaderWater".equals(river.shaderClass()), river.shaderClass());
             check("river water translucent blend", river.blendMode() == 2, "blend " + river.blendMode());
+
+            Xshmat sea = Xshmat.parse(materials.read("G3_Myrtana_Water_Sea_01_A.xshmat"));
+            check("sea water shader class", "eCShaderWater".equals(sea.shaderClass()), sea.shaderClass());
+            check("sea water opaque blend", sea.blendMode() == 0, "blend " + sea.blendMode());
+
+            Xshmat ocean = Xshmat.parse(materials.read("G3_Myrtana_Water_Ocean_01_A.xshmat"));
+            check("ocean water translucent blend", ocean.blendMode() == 2, "blend " + ocean.blendMode());
+            check("ocean water bump textures", "G3_Special_Water_01_Normal_01.tga".equals(ocean.textureByRole().get("staticBump"))
+                && "G3_Special_Water_01_Normal_04.tga".equals(ocean.textureByRole().get("flowingBump")),
+                ocean.textureByRole().get("staticBump") + " / " + ocean.textureByRole().get("flowingBump"));
 
             Xshmat lowpolyRiver = Xshmat.parse(materials.read("g3_myrtana_water_river_lowpoly_01_a.xshmat"));
             check("lowpoly river water shader class", "eCShaderWater".equals(lowpolyRiver.shaderClass()), lowpolyRiver.shaderClass());

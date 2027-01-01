@@ -28,7 +28,7 @@ public class EntityShaderProgram extends ShaderProgram {
     private static final int MAX_DESCRIPTOR_SETS = 16;
 
     protected EntityShaderProgram(VulkanContext context, RenderPass renderPass) {
-        int requiredSampledImages = MATERIAL_TEXTURE_CAPACITY * 4 + 4; // four material channels + sky view + three shadow cascades
+        int requiredSampledImages = MATERIAL_TEXTURE_CAPACITY * 4 + 5; // material channels + sky view + shadow cascades + backdrop coverage
         int maxPerStage = context.getPhysicalDevice().getProperties().limits().maxPerStageDescriptorSampledImages();
         if (maxPerStage < requiredSampledImages) {
             throw new IllegalStateException("Device supports only " + maxPerStage
@@ -42,7 +42,7 @@ public class EntityShaderProgram extends ShaderProgram {
         return new DescriptorPool.Builder()
             .addPoolSize(DescriptorType.UNIFORM_BUFFER, MAX_DESCRIPTOR_SETS * 2)
             .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER,
-                (MATERIAL_TEXTURE_CAPACITY * 4 + 8) * MAX_DESCRIPTOR_SETS)
+                (MATERIAL_TEXTURE_CAPACITY * 4 + 9) * MAX_DESCRIPTOR_SETS)
             .addPoolSize(DescriptorType.STORAGE_BUFFER, MAX_DESCRIPTOR_SETS)
             .setMaxSets(MAX_DESCRIPTOR_SETS)
             .build(device);
@@ -75,6 +75,9 @@ public class EntityShaderProgram extends ShaderProgram {
                 .addDescriptorSetLayoutBinding(9, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addDescriptorSetLayoutBinding(10, DescriptorType.STORAGE_BUFFER, 1,
+                    VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                // binary high-detail landscape coverage mask for low-poly backdrop handoff
+                .addDescriptorSetLayoutBinding(11, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build(device)
         };

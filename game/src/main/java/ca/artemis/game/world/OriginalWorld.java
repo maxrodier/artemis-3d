@@ -72,6 +72,7 @@ public class OriginalWorld implements RenderWorld {
     @Override public float getCenterZ() { return centerZ; }
     @Override public float getWorldSize() { return worldSize; }
     @Override public float[] getLocalLightData() { return loader.localLightData(); }
+    @Override public RenderTexture getBackdropCoverageTexture() { return loader.backdropCoverageTexture(); }
 
     @Override
     public Material uploadRawTexture(String name, int width, int height, int vkFormat, ByteBuffer data) {

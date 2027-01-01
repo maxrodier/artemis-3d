@@ -67,10 +67,13 @@ public class OriginalWorldLoader {
     private static final boolean LOAD_BACKDROP_OBJECTS = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropObjects", "true"));
     private static final boolean LOAD_BACKDROP_BORDER = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropBorder", "true"));
     private static final boolean LOAD_BACKDROP_OCEAN = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropOcean", "true"));
-    private static final boolean SUPPRESS_COVERED_BACKDROP_OBJECTS = Boolean.parseBoolean(System.getProperty("artemis.backdropSuppressCoveredObjects", "true"));
+    private static final boolean SUPPRESS_COVERED_BACKDROP_OBJECTS = Boolean.parseBoolean(System.getProperty("artemis.backdropSuppressCoveredObjects", "false"));
     private static final boolean USE_WORLD_INDEX = Boolean.parseBoolean(System.getProperty("artemis.worldIndex", "true"));
     private static final boolean REBUILD_WORLD_INDEX = Boolean.parseBoolean(System.getProperty("artemis.rebuildWorldIndex", "false"));
     private static final boolean USE_INSTANCE_CELLS = Boolean.parseBoolean(System.getProperty("artemis.instanceCells", "true"));
+    private static final boolean BACKDROP_CLIP = Boolean.parseBoolean(System.getProperty("artemis.backdropClip", "true"));
+    private static final int BACKDROP_COVERAGE_SIZE = 128;
+    private static final int BACKDROP_COVERAGE_HALF_CELLS = BACKDROP_COVERAGE_SIZE / 2;
 
     private static final String[] BACKDROP_NODES = {
         "g3_world_01/world/_level/g3_world_lowpoly_01_levelmesh_01/g3_world_lowpoly_landscape_01_spg.node",
@@ -86,6 +89,7 @@ public class OriginalWorldLoader {
     private final List<MeshSet> meshSets;
     private final VulkanDevice device;
     private float[] localLightData = new float[0];
+    private Material backdropCoverage;
 
     public float centerX, centerY, centerZ;
     public float worldSize = 1000f;
@@ -95,7 +99,7 @@ public class OriginalWorldLoader {
     private static int configuredRadiusSectors() {
         String configured = System.getProperty("artemis.originalRadiusSectors");
         if(configured != null) return Integer.parseInt(configured);
-        return Boolean.parseBoolean(System.getProperty("artemis.fullWorld", "false")) ? 40 : 1;
+        return Boolean.parseBoolean(System.getProperty("artemis.fullWorld", "true")) ? 40 : 1;
     }
 
     public OriginalWorldLoader(VulkanDevice device, VulkanMemoryAllocator allocator, GpuUploader uploader,
@@ -111,6 +115,10 @@ public class OriginalWorldLoader {
     /** Flattened authored point lights: 8 floats per light (position xyz, radius m, rgb, intensity). */
     public float[] localLightData() {
         return localLightData.clone();
+    }
+
+    public Material backdropCoverageTexture() {
+        return backdropCoverage;
     }
 
     public void load() {
@@ -237,6 +245,7 @@ public class OriginalWorldLoader {
         final Map<String, List<float[]>> instancesByVegMesh = new LinkedHashMap<>();
         final Map<String, List<Long>> instanceCellsByVegMesh = new LinkedHashMap<>();
         final Map<String, VegMeshData> vegMeshByKey = new LinkedHashMap<>();
+        final java.util.Set<Long> landscapeCells = new java.util.HashSet<>();
         final Map<String, List<float[]>> instancesByTree = new LinkedHashMap<>();
         final Map<String, List<Long>> instanceCellsByTree = new LinkedHashMap<>();
         final Map<String, String> resourceByTreeKey = new HashMap<>();
@@ -377,10 +386,10 @@ public class OriginalWorldLoader {
             // Per-entity range filtering below decides actual inclusion, so parsing
             // the wider ring is safe.
             boolean treeSector = sector && sectorInRange(filename, baseX, baseZ, sectorSpan + 10_000);
-            // Ocean coverage is part of the world silhouette rather than local detail:
-            // the original authors it as one shaped 150 m mesh per coastal world sector.
-            // Scan the outdoor sysdyn sector grid globally, but keep only ocean meshes
-            // from sectors outside the ordinary detail/landscape/tree windows.
+            // Ocean/sea coverage is part of the world silhouette rather than local detail:
+            // the original authors shaped water meshes per coastal world sector. Scan
+            // the outdoor sysdyn sector grid globally, but keep only those meshes from
+            // sectors outside the ordinary detail/landscape/tree windows.
             boolean oceanSector = LOAD_BACKDROP && sector && key.contains("/sysdyn_");
             if (!detailSector && !landscapeSector && !treeSector && !oceanSector) continue;
 
@@ -453,7 +462,7 @@ public class OriginalWorldLoader {
                     continue;
                 }
                 boolean landscape = lowerResource.contains("_landscape_cell_");
-                boolean globalOcean = oceanSector && lowerResource.contains("world_oceanmesh");
+                boolean globalOcean = oceanSector && (lowerResource.contains("world_oceanmesh") || lowerResource.contains("world_seamesh"));
                 if (!detailSector) {
                     boolean includeLandscape = landscape && landscapeSector;
                     if (!includeLandscape && !globalOcean) continue;
@@ -470,8 +479,8 @@ public class OriginalWorldLoader {
                 if (lodInfo == null) lodInfo = MeshLodInfo.single(resource);
                 String meshKey = (lodDescriptor ? "xlmsh:" + meshKey(placedResource) : "xcmsh:" + meshKey(resource));
                 scan.instancesByMesh.computeIfAbsent(meshKey, k -> new ArrayList<>()).add(renderMatrix);
-                addInstanceCell(scan.instanceCellsByMesh, meshKey,
-                    instanceCellKey(sector, sourceX, sourceZ, entity.worldX(), entity.worldZ()));
+                long cellKey = instanceCellKey(sector, sourceX, sourceZ, entity.worldX(), entity.worldZ());
+                addInstanceCell(scan.instanceCellsByMesh, meshKey, cellKey);
                 scan.lodInfoByMeshKey.putIfAbsent(meshKey, lodInfo);
                 scan.totalXcmshPlacements++;
             }
@@ -581,7 +590,7 @@ public class OriginalWorldLoader {
                 continue;
             }
             boolean landscape = lowerResource.contains("_landscape_cell_");
-            boolean globalOcean = oceanSector && lowerResource.contains("world_oceanmesh");
+            boolean globalOcean = oceanSector && (lowerResource.contains("world_oceanmesh") || lowerResource.contains("world_seamesh"));
             if (!detailSector) {
                 boolean includeLandscape = landscape && landscapeSector;
                 if (!includeLandscape && !globalOcean) continue;
@@ -597,8 +606,8 @@ public class OriginalWorldLoader {
             if (lodInfo == null) lodInfo = MeshLodInfo.single(resource);
             String meshKey = (lodDescriptor ? "xlmsh:" + meshKey(placedResource) : "xcmsh:" + meshKey(resource));
             scan.instancesByMesh.computeIfAbsent(meshKey, k -> new ArrayList<>()).add(renderMatrix);
-            addInstanceCell(scan.instanceCellsByMesh, meshKey,
-                instanceCellKey(sector, records.sourceX, records.sourceZ, records.worldX(), records.worldZ()));
+            long cellKey = instanceCellKey(sector, records.sourceX, records.sourceZ, records.worldX(), records.worldZ());
+            addInstanceCell(scan.instanceCellsByMesh, meshKey, cellKey);
             scan.lodInfoByMeshKey.putIfAbsent(meshKey, lodInfo);
             scan.totalXcmshPlacements++;
         }
@@ -765,7 +774,7 @@ public class OriginalWorldLoader {
     private static void writeBackdropClipMetadata(float[] instances) {
         float centerX = sectorCenter(CENTER_X_CM) / 100f;
         float centerY = sectorCenter(CENTER_Z_CM) / 100f;
-        float halfExtent = (RADIUS_SECTORS * 10_000f + 25_000f) / 100f;
+        float halfExtent = BACKDROP_CLIP ? (RADIUS_SECTORS * 10_000f + 25_000f) / 100f : -1f;
         for (int i = 0; i < instances.length; i += 20) {
             instances[i + 3] = centerX;
             instances[i + 7] = centerY;
@@ -773,7 +782,7 @@ public class OriginalWorldLoader {
         }
     }
 
-    private static boolean terrainCoveredByHighDetail(Xcmsh mesh) {
+    private static void addLandscapeCoverage(Scan scan, Xcmsh mesh) {
         float minX = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
         float maxX = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
         boolean positions = false;
@@ -788,12 +797,37 @@ public class OriginalWorldLoader {
                 maxZ = Math.max(maxZ, elementPositions[i + 2]);
             }
         }
-        if (!positions) return false;
-        float halfExtent = RADIUS_SECTORS * 10_000f + 25_000f;
-        float centerX = sectorCenter(CENTER_X_CM);
-        float centerZ = sectorCenter(CENTER_Z_CM);
-        return minX >= centerX - halfExtent && maxX <= centerX + halfExtent
-            && minZ >= centerZ - halfExtent && maxZ <= centerZ + halfExtent;
+        if (!positions) return;
+        // xcmsh landscape vertices are world-baked Gothic centimetres. Mark every
+        // 100 m world-sector cell touched by the actual geometry bounds rather
+        // than relying on the sparse sector file that happened to store the cell.
+        int firstX = Math.floorDiv((int) Math.floor(minX - 1f), 10_000);
+        int lastX = Math.floorDiv((int) Math.floor(maxX + 1f), 10_000);
+        int firstZ = Math.floorDiv((int) Math.floor(minZ - 1f), 10_000);
+        int lastZ = Math.floorDiv((int) Math.floor(maxZ + 1f), 10_000);
+        for (int x = firstX; x <= lastX; x++) {
+            for (int z = firstZ; z <= lastZ; z++) scan.landscapeCells.add(packCell(x, z));
+        }
+    }
+
+    private void createBackdropCoverage(Scan scan) {
+        if (!LOAD_BACKDROP || !BACKDROP_CLIP || scan.landscapeCells.isEmpty()) return;
+        ByteBuffer data = ByteBuffer.allocate(BACKDROP_COVERAGE_SIZE * BACKDROP_COVERAGE_SIZE);
+        int written = 0;
+        for (long key : scan.landscapeCells) {
+            int cellX = (int) (key >> 32);
+            int cellZ = (int) key;
+            int x = cellX + BACKDROP_COVERAGE_HALF_CELLS;
+            int z = cellZ + BACKDROP_COVERAGE_HALF_CELLS;
+            if (x < 0 || x >= BACKDROP_COVERAGE_SIZE || z < 0 || z >= BACKDROP_COVERAGE_SIZE) continue;
+            int offset = z * BACKDROP_COVERAGE_SIZE + x;
+            if (data.get(offset) == 0) written++;
+            data.put(offset, (byte) 255);
+        }
+        backdropCoverage = textures.uploadRawTexture("backdrop_landscape_coverage",
+            BACKDROP_COVERAGE_SIZE, BACKDROP_COVERAGE_SIZE, VK11.VK_FORMAT_R8_UNORM, data);
+        System.out.println("[original] backdrop landscape coverage: cells=" + written
+            + " grid=" + BACKDROP_COVERAGE_SIZE + "x" + BACKDROP_COVERAGE_SIZE);
     }
 
     private void createBaseMaterials() {
@@ -841,6 +875,7 @@ public class OriginalWorldLoader {
                 }
                 try {
                     Xcmsh mesh = Xcmsh.parse(vfs.read(meshPath));
+                    if (level == 0 && meshKey.contains("_landscape_cell_")) addLandscapeCoverage(scan, mesh);
                     GpuMesh gpuMesh = uploadXcmsh(mesh);
                     if (gpuMesh == null) break;
                     levels.add(gpuMesh);
@@ -863,9 +898,10 @@ public class OriginalWorldLoader {
         }
         if (truncatedLodChain) System.out.println("[original] warning: xlmsh LOD chains truncated at 5 levels");
         System.out.println("[original] xcmsh lod meshes uploaded=" + lodMeshes + " meshKeys=" + scan.instancesByMesh.size());
+        createBackdropCoverage(scan);
 
         Map<String, GpuMesh> backdropGeometryByKey = new LinkedHashMap<>();
-        int backdropMeshes = 0, backdropFailures = 0, backdropCoveredTerrain = 0;
+        int backdropMeshes = 0, backdropFailures = 0;
         for (Map.Entry<String, List<float[]>> entry : backdropScan.instancesByMesh.entrySet()) {
             String meshKey = entry.getKey();
             String resource = backdropScan.resourceByMeshKey.get(meshKey);
@@ -877,11 +913,6 @@ public class OriginalWorldLoader {
             }
             try {
                 Xcmsh mesh = Xcmsh.parse(vfs.read(meshPath));
-                int type = backdropScan.typeByMeshKey.get(meshKey);
-                if (type == BackdropScan.TERRAIN && terrainCoveredByHighDetail(mesh)) {
-                    backdropCoveredTerrain += entry.getValue().size();
-                    continue;
-                }
                 GpuMesh gpuMesh = uploadXcmsh(mesh);
                 if (gpuMesh != null) {
                     backdropGeometryByKey.put(meshKey, gpuMesh);
@@ -894,7 +925,7 @@ public class OriginalWorldLoader {
             }
         }
         System.out.println("[original] backdrop meshes uploaded=" + backdropMeshes
-            + " failed=" + backdropFailures + " coveredTerrain=" + backdropCoveredTerrain);
+            + " failed=" + backdropFailures);
         for (Map.Entry<String, VegMeshData> entry : scan.vegMeshByKey.entrySet()) {
             if (!scan.instancesByVegMesh.containsKey(entry.getKey())) continue;
             try {
@@ -1011,9 +1042,10 @@ public class OriginalWorldLoader {
             meshSet.backdrop = true;
             resolveMaterials(gpuMesh);
             int type = backdropScan.typeByMeshKey.get(entry.getKey());
-            if (type == BackdropScan.TERRAIN) {
+            boolean unclippedBarrier = entry.getKey().contains("magic_barrier");
+            if ((type == BackdropScan.TERRAIN || type == BackdropScan.OBJECT) && !unclippedBarrier) {
                 writeBackdropClipMetadata(meshSet.instances);
-                meshSet.graphModeBits = 512;
+                meshSet.graphModeBits = type == BackdropScan.OBJECT ? 512 | 2048 : 512;
             } else if (type == BackdropScan.WATER || type == BackdropScan.OCEAN) {
                 meshSet.graphModeBits = 1024;
             }
@@ -1260,7 +1292,16 @@ public class OriginalWorldLoader {
     private void uploadOriginalMaterials(G3Vfs vfs, java.util.Set<String> materialNames,
             AssetLocator materialLocator, AssetLocator imageLocator) {
         int uploaded = 0, missing = 0;
-        for (String materialName : materialNames) {
+        List<String> sortedMaterialNames = new ArrayList<>(materialNames);
+        sortedMaterialNames.sort(String.CASE_INSENSITIVE_ORDER);
+        String preferredWaterKey = null;
+        for (String materialName : sortedMaterialNames) {
+            if ("g3_myrtana_water_ocean_01_a.xshmat".equals(materialName.toLowerCase(Locale.ROOT))) {
+                preferredWaterKey = materialName.toLowerCase(Locale.ROOT);
+                break;
+            }
+        }
+        for (String materialName : sortedMaterialNames) {
             String key = materialName.toLowerCase(Locale.ROOT);
             if (mats.materialIndex.containsKey(key)) continue;
             try {
@@ -1289,7 +1330,8 @@ public class OriginalWorldLoader {
                     || ((lowerName.contains("water") || lowerName.contains("rivermesh"))
                         && !lowerName.contains("fall") && !lowerName.contains("lily") && !lowerName.contains("plant"));
                 if (isWater) {
-                    if (!lowerName.contains("depth")) upgradeWaterMaterial(vfs, imageLocator, xshmat);
+                    if (!lowerName.contains("depth") && (preferredWaterKey == null || preferredWaterKey.equals(key)))
+                        upgradeWaterMaterial(vfs, imageLocator, xshmat);
                     mats.materialIndex.put(key, lowerName.contains("depth") ? mats.invisibleMaterialIndex : mats.waterMaterialIndex);
                     continue;
                 }

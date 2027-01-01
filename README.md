@@ -98,13 +98,27 @@ java \
   -Dartemis.width=800 \
   -Dartemis.height=600 \
   -Dartemis.dayMinutes=0 \
+  -Dartemis.originalRadiusSectors=1 \
   -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
   --frames 5
 ```
 
 `--frames N` is translated into the existing `autoexit` harness. `-Dartemis.testResize=N` forces swapchain regeneration on frame `N`.
 
-The original-world loader currently loads a configurable region rather than streaming the entire world:
+By default the original-world loader now loads the full visual world into memory. On the current
+validation machine this takes about 7 seconds with a warm index, uses roughly 1.3 GiB of Vulkan
+device memory for world assets, and sustains about 60 fps in ordinary Myrtana views. Select a
+smaller debugging region explicitly with `-Dartemis.originalRadiusSectors=1` or disable the
+full-world default with `-Dartemis.fullWorld=false`. Java system properties must appear before
+`-jar`:
+
+```bash
+java \
+  -Dartemis.fullWorld=true \
+  -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar
+```
+
+Additional original-world configuration:
 
 ```text
 -Dartemis.originalCenterX=91000
@@ -115,7 +129,8 @@ The original-world loader currently loads a configurable region rather than stre
 -Dartemis.originalSpeedTrees=true
 ```
 
-Coordinates are original Gothic 3 centimetre units.
+Coordinates are original Gothic 3 centimetre units. An explicit radius overrides the full-world
+default. The resident-region radius does not control fog or renderer visibility distances.
 
 ## Capture and diagnostic output paths
 

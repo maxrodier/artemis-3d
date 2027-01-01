@@ -17,6 +17,7 @@ layout(set = 0, binding = 1) uniform sampler2D tex[4096];
 layout(set = 0, binding = 2) uniform sampler2D texDetailA[4096];
 layout(set = 0, binding = 3) uniform sampler2D texB[4096];
 layout(set = 0, binding = 4) uniform sampler2D texDetailB[4096];
+layout(set = 0, binding = 11) uniform sampler2D backdropCoverage;
 
 layout(push_constant) uniform PushConstants {
     float uTime;
@@ -45,9 +46,25 @@ void main() {
     int graphMode = int(pc.uGraphMode + 0.5);
     int materialIndex = int(pc.uMaterialIndex + 0.5);
     if ((graphMode & 512) != 0) {
-        float clipHalfExtent = vBackdropClip.z + 0.05;
-        if (abs(vWorldPos.x - vBackdropClip.x) <= clipHalfExtent
-            && abs(vWorldPos.y - vBackdropClip.y) <= clipHalfExtent) discard;
+        float handoffDistance = max(ubo.fogParams.y, 1.0);
+        bool covered;
+        if ((graphMode & 2048) != 0) {
+            // Low-poly proxy objects still use the broad resident-detail square:
+            // unlike terrain cells, individual props do not provide exact footprint coverage.
+            float clipHalfExtent = vBackdropClip.z + 0.05;
+            covered = abs(vWorldPos.x - vBackdropClip.x) <= clipHalfExtent
+                && abs(vWorldPos.y - vBackdropClip.y) <= clipHalfExtent;
+        } else {
+            // Low-poly terrain is suppressed only in 100 m sectors that actually
+            // contributed a resident high-detail landscape cell. The binary mask is
+            // indexed by global world cell, with cell 0 centred in texel 64.
+            vec2 cell = floor(vWorldPos.xy / 100.0);
+            vec2 coverageUv = (cell + vec2(64.5)) / 128.0;
+            covered = all(greaterThanEqual(coverageUv, vec2(0.0)))
+                && all(lessThan(coverageUv, vec2(1.0)))
+                && textureLod(backdropCoverage, coverageUv, 0.0).r > 0.5;
+        }
+        if (covered && length(vWorldPos - ubo.camPos.xyz) <= handoffDistance) discard;
     }
     vec3 n = normalize(vWorldNorm);
     // Gothic's vertex normals are authored surface normals. The original meshes use

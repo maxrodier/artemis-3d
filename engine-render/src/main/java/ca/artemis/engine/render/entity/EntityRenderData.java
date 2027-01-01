@@ -284,6 +284,11 @@ public class EntityRenderData extends RenderData {
                 set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(shadowView, world.getSampler(), shadowLayout), 7 + c, DescriptorType.COMBINED_IMAGE_SAMPLER);
             }
             set.updateDescriptorBuffer(localLights.getBuffer(f), localLights.getBytes(), 0, 10, DescriptorType.STORAGE_BUFFER);
+            RenderTexture backdropCoverage = world.getBackdropCoverageTexture();
+            if (backdropCoverage == null) backdropCoverage = fallback;
+            set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(
+                backdropCoverage.getView(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                11, DescriptorType.COMBINED_IMAGE_SAMPLER);
             descriptorSets.add(new DescriptorSet[] {set});
         }
     }
