@@ -145,15 +145,22 @@ public class Environment {
 
         float dayAmount = smooth(-2f, 8f, elDeg);          // sun contribution
         float twilight = smooth(-8f, 10f, elDeg);          // ambient / sky brightness
-        boolean useSun = elDeg > -2f;
         float me = (float) Math.toRadians(MOON_ELEVATION_DEG), mce = (float) Math.cos(me);
         float[] moon = {(float) Math.cos(az + Math.PI) * mce, (float) Math.sin(az + Math.PI) * mce, (float) Math.sin(me)};
-        System.arraycopy(sun, 0, sunDirTrue, 0, 3); // `ld` aliases `sun` and is clamped below
-        float[] ld = useSun ? sun : moon;
+        System.arraycopy(sun, 0, sunDirTrue, 0, 3);
+        // The renderer has one shadowed directional light. Rotate its azimuth continuously
+        // through the 180-degree sun/moon transition instead of hard-switching between opposite
+        // azimuths at dawn/dusk. At the endpoints this exactly equals the sun or moon direction.
+        float shadowAz = az + (float) Math.PI * (1f - dayAmount);
+        float shadowEl = el * dayAmount + me * (1f - dayAmount);
+        float sce = (float) Math.cos(shadowEl);
+        float[] ld = {(float) Math.cos(shadowAz) * sce, (float) Math.sin(shadowAz) * sce, (float) Math.sin(shadowEl)};
+        float l = (float) Math.sqrt(ld[0]*ld[0] + ld[1]*ld[1] + ld[2]*ld[2]);
+        for (int i = 0; i < 3; i++) ld[i] /= l;
         // keep the light off the horizon so shadow projection stays well-conditioned
         if (ld[2] < 0.08f) {
             ld[2] = 0.08f;
-            float l = (float) Math.sqrt(ld[0]*ld[0] + ld[1]*ld[1] + ld[2]*ld[2]);
+            l = (float) Math.sqrt(ld[0]*ld[0] + ld[1]*ld[1] + ld[2]*ld[2]);
             for (int i = 0; i < 3; i++) ld[i] /= l;
         }
         System.arraycopy(sun, 0, sunDir, 0, 3);
@@ -164,7 +171,7 @@ public class Environment {
         float[] sunCol = new float[3];
         mix(sunCol, warm, noon, smooth(0f, 40f, elDeg));
         float[] moonCol = {0.085f * MOON_SCALE, 0.115f * MOON_SCALE, 0.21f * MOON_SCALE};
-        for (int i = 0; i < 3; i++) lightColor[i] = useSun ? sunCol[i] * dayAmount + moonCol[i] * (1f - dayAmount) : moonCol[i];
+        for (int i = 0; i < 3; i++) lightColor[i] = sunCol[i] * dayAmount + moonCol[i] * (1f - dayAmount);
 
         daylight = 0.03f + 0.97f * twilight;
         float oc = overcast;

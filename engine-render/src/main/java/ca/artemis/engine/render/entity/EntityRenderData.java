@@ -23,6 +23,7 @@ import ca.artemis.vulkan.api.descriptor.DescriptorSet;
 import ca.artemis.vulkan.api.framebuffer.SurfaceSupportDetails;
 import ca.artemis.vulkan.api.memory.MemoryIntent;
 import ca.artemis.vulkan.api.memory.VulkanBuffer;
+import ca.artemis.vulkan.api.memory.VulkanImageView;
 import ca.artemis.engine.core.Keyboard;
 import ca.artemis.engine.core.Mouse;
 import ca.artemis.engine.render.ArtemisRenderingEngine;
@@ -107,13 +108,21 @@ public class EntityRenderData extends RenderData {
     private ShadowMap shadowMap;
     private SkyBox skyBox;
     private LocalLights localLights;
-    private final float[][][] cascadeVP = new float[ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT][ShadowMap.CASCADES][];
-    private final float[][] cascadeTexel = new float[ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT][ShadowMap.CASCADES];
-    private final boolean[][] cascadeValid = new boolean[ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT][ShadowMap.CASCADES];
-    private final boolean[][] cascadeRender = new boolean[ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT][ShadowMap.CASCADES];
-    private final int[][] cascadeAge = new int[ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT][ShadowMap.CASCADES];
+    private final float[][] cascadeVP = new float[ShadowMap.CASCADES][];
+    private final float[] cascadeTexel = new float[ShadowMap.CASCADES];
+    private final boolean[] cascadeValid = new boolean[ShadowMap.CASCADES];
+    private final boolean[] cascadeRender = new boolean[ShadowMap.CASCADES];
+    private final int[] cascadeAge = new int[ShadowMap.CASCADES];
+    private final float[] cascadeCenterX = new float[ShadowMap.CASCADES];
+    private final float[] cascadeCenterY = new float[ShadowMap.CASCADES];
+    private final float[] cascadeRadius = new float[ShadowMap.CASCADES];
+    private final float[] cascadeLightX = new float[ShadowMap.CASCADES];
+    private final float[] cascadeLightY = new float[ShadowMap.CASCADES];
+    private final float[] cascadeLightZ = new float[ShadowMap.CASCADES];
     private static final float[] CASCADE_FAR = parseSplits();
     private static final int[] SHADOW_UPDATE_INTERVAL = parseUpdateIntervals();
+    private static final float SHADOW_RADIUS_SCALE = Float.parseFloat(System.getProperty("artemis.shadowRadiusScale", "1.05"));
+    private static final float SHADOW_RECENTER_TEXELS = Float.parseFloat(System.getProperty("artemis.shadowRecenterTexels", "12"));
 
     private static float[] parseSplits() {
         String[] t = System.getProperty("artemis.shadowSplits", "40,160,600").split(",");
@@ -152,23 +161,23 @@ public class EntityRenderData extends RenderData {
         this.mouse = mouse;
 
         camera = createSpawnCamera(world, windowId);
-        for (int f = 0; f < cascadeVP.length; f++) {
-            for (int c = 0; c < ShadowMap.CASCADES; c++) cascadeVP[f][c] = Matrix4f.identity();
-        }
+        for (int c = 0; c < ShadowMap.CASCADES; c++) cascadeVP[c] = Matrix4f.identity();
 
         createUniformBuffers(context);
         atmosphere = new AtmosphereLuts(context); // always: every material set binds its state buffer / sky-view (shaders use them statically)
         atmosphere.updateUniforms(0, atmosphereUbo());
         atmosphere.buildStaticLuts();
+        if (RenderConfig.DEFERRED) {
+            shadowMap = new ShadowMap(context.getDevice(), context.getMemoryAllocator(), entityRenderer.getShaderProgram().getDescriptorSetLayouts()[0]);
+        }
+        localLights = new LocalLights(context.getMemoryAllocator(), ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT, world.getLocalLightData());
         createDescriptorSets(context);
         allocateSecondaryCommandBuffers();
         if (RenderConfig.DEFERRED) {
             EntityRenderer er = entityRenderer;
-            shadowMap = new ShadowMap(context.getDevice(), context.getMemoryAllocator(), er.getShaderProgram().getDescriptorSetLayouts()[0]);
             er.setPreMainPass(this::recordPreMain);
             skyBox = new SkyBox(context.getDevice(), world);
             if (skyBox.available) environment.setSky(skyBox.lightAzimuth, skyBox.horizon, skyBox.exposure);
-            localLights = new LocalLights(context.getMemoryAllocator(), ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT, world.getLocalLightData());
             createLightDescriptorSets(context);
         }
     }
@@ -237,6 +246,12 @@ public class EntityRenderData extends RenderData {
                 set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView4(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 4, DescriptorType.COMBINED_IMAGE_SAMPLER);
                 set.updateDescriptorBuffer(atmosphere.getStateBuffer(f), AtmosphereLuts.STATE_BYTES, 0, 5, DescriptorType.UNIFORM_BUFFER);
                 set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(atmosphere.getSkyViewView(f), atmosphere.getSkyViewSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 6, DescriptorType.COMBINED_IMAGE_SAMPLER);
+                for (int c = 0; c < ShadowMap.CASCADES; c++) {
+                    VulkanImageView shadowView = shadowMap != null ? shadowMap.getDepthView(c) : atmosphere.getSkyViewView(f);
+                    int shadowLayout = shadowMap != null ? VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(shadowView, world.getSampler(), shadowLayout), 7 + c, DescriptorType.COMBINED_IMAGE_SAMPLER);
+                }
+                set.updateDescriptorBuffer(localLights.getBuffer(f), localLights.getBytes(), 0, 10, DescriptorType.STORAGE_BUFFER);
                 sets[m] = set;
             }
             descriptorSets.add(sets);
@@ -276,7 +291,7 @@ public class EntityRenderData extends RenderData {
             }
             set.updateDescriptorImage(DescriptorSet.ImageDescriptor.image(er.getFramebufferObject().getDepthImageView(f), VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL), 4, DescriptorType.INPUT_ATTACHMENT);
             for (int c = 0; c < ShadowMap.CASCADES; c++) {
-                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(shadowMap.getDepthView(f, c), world.getSampler(), VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL), 5 + c, DescriptorType.COMBINED_IMAGE_SAMPLER);
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(shadowMap.getDepthView(c), world.getSampler(), VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL), 5 + c, DescriptorType.COMBINED_IMAGE_SAMPLER);
             }
             for (int k = 0; k < SkyBox.NAMES.length; k++) {
                 set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(skyBox.views[k], skyBox.sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), k < 7 ? 8 + k : 16, DescriptorType.COMBINED_IMAGE_SAMPLER);
@@ -311,9 +326,9 @@ public class EntityRenderData extends RenderData {
         if (Boolean.getBoolean("artemis.noShadows")) return;
         EntityShaderProgram program = entityRenderer.getShaderProgram();
         for (int c = 0; c < ShadowMap.CASCADES; c++) {
-            if (!cascadeRender[frame][c]) continue;
-            shadowMap.beginPass(stack, cb, frame, c);
-            world.recordShadow(stack, cb, shadowMap.getPipeline(), descriptorSets.get(frame), frame, c, cascadeVP[frame][c]);
+            if (!cascadeRender[c]) continue;
+            shadowMap.beginPass(stack, cb, c);
+            world.recordShadow(stack, cb, shadowMap.getPipeline(), descriptorSets.get(frame), frame, c, cascadeVP[c]);
             shadowMap.endPass(cb);
         }
     }
@@ -331,18 +346,8 @@ public class EntityRenderData extends RenderData {
         final float K = 5000f; // fixed light distance so cascade centres snap consistently
         float[] base = Matrix4f.lookAt(L[0] * K, L[1] * K, L[2] * K, 0, 0, 0);
         float near = 1f;
-        int frame = getFrameIndex();
         for (int c = 0; c < ShadowMap.CASCADES; c++) {
             float far = CASCADE_FAR[c];
-            int age = ++cascadeAge[frame][c];
-            boolean updateCascade = !cascadeValid[frame][c] || age >= SHADOW_UPDATE_INTERVAL[c];
-            cascadeRender[frame][c] = updateCascade && !Boolean.getBoolean("artemis.noShadows");
-            if (!updateCascade) {
-                near = far;
-                continue;
-            }
-            cascadeAge[frame][c] = 0;
-            cascadeValid[frame][c] = true;
             float[] ctr = new float[3];
             float maxR = 0;
             float[][] corners = new float[8][3];
@@ -359,9 +364,8 @@ public class EntityRenderData extends RenderData {
                 float dx = p[0] - ctr[0], dy = p[1] - ctr[1], dz = p[2] - ctr[2];
                 maxR = Math.max(maxR, (float) Math.sqrt(dx*dx + dy*dy + dz*dz));
             }
-            float radius = (float) Math.ceil(maxR * 16f) / 16f;
+            float radius = (float) Math.ceil(maxR * SHADOW_RADIUS_SCALE * 16f) / 16f;
             float texel = 2f * radius / ShadowMap.SIZE;
-            cascadeTexel[frame][c] = texel;
 
             // light-space centre under the fixed base view, snapped to whole texels
             float cx = base[0]*ctr[0] + base[4]*ctr[1] + base[8]*ctr[2]  + base[12];
@@ -369,6 +373,30 @@ public class EntityRenderData extends RenderData {
             float cz = base[2]*ctr[0] + base[6]*ctr[1] + base[10]*ctr[2] + base[14];
             float snx = (float) Math.floor(cx / texel + 0.5) * texel;
             float sny = (float) Math.floor(cy / texel + 0.5) * texel;
+
+            int age = ++cascadeAge[c];
+            float centerDeltaTexels = cascadeValid[c]
+                ? (float) Math.hypot(snx - cascadeCenterX[c], sny - cascadeCenterY[c]) / texel
+                : Float.MAX_VALUE;
+            boolean sizeChanged = cascadeValid[c] && Math.abs(radius - cascadeRadius[c]) > texel * 0.5f;
+            boolean lightChanged = cascadeValid[c] && (Math.abs(L[0] - cascadeLightX[c]) + Math.abs(L[1] - cascadeLightY[c]) + Math.abs(L[2] - cascadeLightZ[c])) > 0.002f;
+            boolean updateCascade = !cascadeValid[c] || age >= SHADOW_UPDATE_INTERVAL[c]
+                || centerDeltaTexels >= SHADOW_RECENTER_TEXELS || sizeChanged || lightChanged;
+            cascadeRender[c] = updateCascade && !Boolean.getBoolean("artemis.noShadows");
+            if (!updateCascade) {
+                near = far;
+                continue;
+            }
+            cascadeAge[c] = 0;
+            cascadeValid[c] = true;
+            cascadeCenterX[c] = snx;
+            cascadeCenterY[c] = sny;
+            cascadeRadius[c] = radius;
+            cascadeTexel[c] = texel;
+            cascadeLightX[c] = L[0];
+            cascadeLightY[c] = L[1];
+            cascadeLightZ[c] = L[2];
+
             float[] lv = base.clone();
             lv[12] -= snx;
             lv[13] -= sny;
@@ -383,7 +411,7 @@ public class EntityRenderData extends RenderData {
             proj[5] = 1f / radius;
             proj[10] = -1f / depthRange;
             proj[15] = 1f;
-            cascadeVP[frame][c] = Matrix4f.mul(proj, lv);
+            cascadeVP[c] = Matrix4f.mul(proj, lv);
 
             float minRadius = texel * 3f;
             world.classifyShadow(getFrameIndex(), c, lv, radius, depthRange, minRadius, camPos[0], camPos[1], camPos[2]);
@@ -464,12 +492,12 @@ public class EntityRenderData extends RenderData {
         data.put(ENV_OFFSET + 38, SKY_FOG_DIR ? 1f : 0f); data.put(ENV_OFFSET + 39, FOG_START);
         if (RenderConfig.DEFERRED) {
             for (int c = 0; c < ShadowMap.CASCADES; c++) {
-                for (int i = 0; i < 16; i++) data.put(SHADOW_OFFSET + c * 16 + i, cascadeVP[getFrameIndex()][c][i]);
+                for (int i = 0; i < 16; i++) data.put(SHADOW_OFFSET + c * 16 + i, cascadeVP[c][i]);
             }
             data.put(SHADOW_OFFSET + 48, CASCADE_FAR[0]); data.put(SHADOW_OFFSET + 49, CASCADE_FAR[1]);
             data.put(SHADOW_OFFSET + 50, CASCADE_FAR[2]); data.put(SHADOW_OFFSET + 51, Boolean.getBoolean("artemis.noShadows") ? 0f : 1f);
-            data.put(SHADOW_OFFSET + 52, cascadeTexel[getFrameIndex()][0]); data.put(SHADOW_OFFSET + 53, cascadeTexel[getFrameIndex()][1]);
-            data.put(SHADOW_OFFSET + 54, cascadeTexel[getFrameIndex()][2]); data.put(SHADOW_OFFSET + 55, 0f);
+            data.put(SHADOW_OFFSET + 52, cascadeTexel[0]); data.put(SHADOW_OFFSET + 53, cascadeTexel[1]);
+            data.put(SHADOW_OFFSET + 54, cascadeTexel[2]); data.put(SHADOW_OFFSET + 55, 0f);
         }
         Vma.vmaUnmapMemory(context.getMemoryAllocator().getHandle(), ubo.getAllocationHandle());
     }

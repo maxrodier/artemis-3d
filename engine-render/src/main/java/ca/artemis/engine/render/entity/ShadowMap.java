@@ -26,8 +26,11 @@ import ca.artemis.vulkan.api.pipeline.VertexInputState;
 import ca.artemis.vulkan.api.pipeline.ViewportState;
 
 /**
- * Cascaded sun shadow maps: one D32 depth image per (frame in flight, cascade), a depth-only
- * render pass and the caster pipeline. Rendered before the entity pass; sampled by light.frag.
+ * Cascaded sun shadow maps: one shared D32 depth image per cascade, a depth-only render
+ * pass and the caster pipeline. The images are GPU-only frame-to-frame resources. The render
+ * pass' external dependencies order prior sampled reads against later depth writes on the single
+ * graphics queue, so every frame samples the newest completed cascade instead of alternating
+ * between unrelated per-frame-in-flight shadow generations.
  */
 public class ShadowMap implements AutoCloseable {
 
@@ -38,9 +41,9 @@ public class ShadowMap implements AutoCloseable {
     public static final int PUSH_BYTES = 72;
 
     private final RenderPass renderPass;
-    private final VulkanImage[][] images = new VulkanImage[ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT][CASCADES];
-    private final VulkanImageView[][] views = new VulkanImageView[ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT][CASCADES];
-    private final VulkanFramebuffer[][] framebuffers = new VulkanFramebuffer[ca.artemis.engine.render.RenderingEngine.MAX_FRAMES_IN_FLIGHT][CASCADES];
+    private final VulkanImage[] images = new VulkanImage[CASCADES];
+    private final VulkanImageView[] views = new VulkanImageView[CASCADES];
+    private final VulkanFramebuffer[] framebuffers = new VulkanFramebuffer[CASCADES];
     private final GraphicsPipeline pipeline;
     private final java.util.List<ShaderModule> shaderModules = new java.util.ArrayList<>();
 
@@ -65,22 +68,20 @@ public class ShadowMap implements AutoCloseable {
                 VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK11.VK_ACCESS_SHADER_READ_BIT))
             .build(device);
 
-        for (int f = 0; f < images.length; f++) {
-            for (int c = 0; c < CASCADES; c++) {
-                images[f][c] = new VulkanImage.Builder()
-                    .setExtentWidth(SIZE).setExtentHeight(SIZE).setFormat(DEPTH_FORMAT)
-                    .setUsage(VK11.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT)
-                    .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
-                    .build(allocator);
-                views[f][c] = new VulkanImageView.Builder()
-                    .setImage(images[f][c].getHandle()).setFormat(DEPTH_FORMAT)
-                    .setAspectMask(VK11.VK_IMAGE_ASPECT_DEPTH_BIT)
-                    .build(device);
-                framebuffers[f][c] = new VulkanFramebuffer.Builder()
-                    .addAttachment(views[f][c]).setRenderPass(renderPass.getHandle())
-                    .setWidth(SIZE).setHeight(SIZE).setLayers(1)
-                    .build(device);
-            }
+        for (int c = 0; c < CASCADES; c++) {
+            images[c] = new VulkanImage.Builder()
+                .setExtentWidth(SIZE).setExtentHeight(SIZE).setFormat(DEPTH_FORMAT)
+                .setUsage(VK11.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT)
+                .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
+                .build(allocator);
+            views[c] = new VulkanImageView.Builder()
+                .setImage(images[c].getHandle()).setFormat(DEPTH_FORMAT)
+                .setAspectMask(VK11.VK_IMAGE_ASPECT_DEPTH_BIT)
+                .build(device);
+            framebuffers[c] = new VulkanFramebuffer.Builder()
+                .addAttachment(views[c]).setRenderPass(renderPass.getHandle())
+                .setWidth(SIZE).setHeight(SIZE).setLayers(1)
+                .build(device);
         }
 
         pipeline = new GraphicsPipeline.Builder()
@@ -116,15 +117,15 @@ public class ShadowMap implements AutoCloseable {
 
     public GraphicsPipeline getPipeline() { return pipeline; }
 
-    public VulkanImageView getDepthView(int frame, int cascade) { return views[frame][cascade]; }
+    public VulkanImageView getDepthView(int cascade) { return views[cascade]; }
 
-    public void beginPass(MemoryStack stack, VkCommandBuffer cb, int frame, int cascade) {
+    public void beginPass(MemoryStack stack, VkCommandBuffer cb, int cascade) {
         VkClearValue.Buffer clear = VkClearValue.calloc(1, stack);
         clear.get(0).depthStencil().depth(1.0f);
         VkRenderPassBeginInfo info = VkRenderPassBeginInfo.calloc(stack)
             .sType(VK11.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
             .renderPass(renderPass.getHandle())
-            .framebuffer(framebuffers[frame][cascade].getHandle())
+            .framebuffer(framebuffers[cascade].getHandle())
             .pClearValues(clear);
         info.renderArea().offset().set(0, 0);
         info.renderArea().extent().set(SIZE, SIZE);
@@ -144,12 +145,10 @@ public class ShadowMap implements AutoCloseable {
     public void close() {
         pipeline.close();
         for (int i = shaderModules.size() - 1; i >= 0; i--) shaderModules.get(i).close();
-        for (int f = 0; f < images.length; f++) {
-            for (int c = 0; c < CASCADES; c++) {
-                framebuffers[f][c].close();
-                views[f][c].close();
-                images[f][c].close();
-            }
+        for (int c = 0; c < CASCADES; c++) {
+            framebuffers[c].close();
+            views[c].close();
+            images[c].close();
         }
         renderPass.close();
     }

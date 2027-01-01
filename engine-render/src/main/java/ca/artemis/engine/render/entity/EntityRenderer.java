@@ -115,7 +115,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
             .build(device);
     }
 
-    public static final int GBUFFER_ALBEDO_FORMAT = VK11.VK_FORMAT_R8G8B8A8_UNORM;
+    public static final int GBUFFER_ALBEDO_FORMAT = VK11.VK_FORMAT_R8G8B8A8_SRGB;
     public static final int GBUFFER_NORMAL_FORMAT = VK11.VK_FORMAT_R16G16B16A16_SFLOAT;
     public static final int GBUFFER_BAKED_FORMAT = VK11.VK_FORMAT_R8G8B8A8_UNORM;
 

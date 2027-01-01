@@ -13,7 +13,7 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     // Gothic 3 eCWeatherZone_PS volumes: dungeons dim/block sun+ambient,
     // surface regions (authored) retune sun intensity, tint and fog.
     vec4 zones[588];
-    vec4 shadowPad[14];  // sun cascade data (used by light.frag)
+    vec4 shadow[14];     // sun cascade matrices, split distances and per-cascade texel sizes
     vec4 env[10];        // [0] sky ambient rgb, [1] ground ambient rgb, [2].w sky mode, [7] sun dir, [9] sun radius, sky exposure, fog flag
 } ubo;
 
@@ -21,6 +21,18 @@ layout(set = 0, binding = 1) uniform sampler2D tex;
 layout(set = 0, binding = 2) uniform sampler2D texDetailA;
 layout(set = 0, binding = 3) uniform sampler2D texB;
 layout(set = 0, binding = 4) uniform sampler2D texDetailB;
+layout(set = 0, binding = 7) uniform sampler2D shadowMap0;
+layout(set = 0, binding = 8) uniform sampler2D shadowMap1;
+layout(set = 0, binding = 9) uniform sampler2D shadowMap2;
+
+// authored point lights near the camera: header.x = count, then (pos xyz, radius), (rgb, intensity) per light
+layout(std430, set = 0, binding = 10) readonly buffer LocalLights {
+    vec4 header;
+    vec4 data[];
+} lights;
+
+#include "shadow_common.glsl"
+#include "local_lights.glsl"
 
 #define SKYSTATE_BINDING 5
 #define SKYSTATE_FOG
@@ -197,12 +209,15 @@ void main() {
         // Shallow river water is predominantly refracted riverbed. Keep the body
         // dark and the coverage low; reflectivity rises only at grazing angles.
         float dayK = 0.04 + 0.96 * clamp(ubo.env[7].w, 0.0, 1.0);
-        vec3 body = vec3(0.010, 0.032, 0.027) * dayK + vec3(0.008, 0.022, 0.020) * (amb * 0.5 + zoneSun * 0.03);
+        float wShadow = sunShadow(vWorldPos, wn);
+        vec3 wLocal = localLightDiffuse(vWorldPos, wn);
+        vec3 body = vec3(0.010, 0.032, 0.027) * dayK
+            + vec3(0.008, 0.022, 0.020) * (amb * 0.5 + zoneSun * 0.03 * wShadow + wLocal * 0.5);
         vec3 skyRefl = mix(gndAmb, skyAmb, 0.9) * 0.75;
         vec3 wcol = mix(body, skyRefl, fres);
         float waterAlpha = clamp(0.24 + 0.58 * fres, 0.0, 0.82);
         vec3 h = normalize(viewDir + l);
-        wcol += zoneSun * pow(max(dot(wn, h), 0.0), 180.0) * 1.6;
+        wcol += zoneSun * wShadow * pow(max(dot(wn, h), 0.0), 180.0) * 1.6;
         float wdist = length(vWorldPos - ubo.camPos.xyz);
         float wf = clamp((wdist - fogStart) / max(fogEnd - fogStart, 1.0), 0.0, 1.0);
         float wfog = wf * wf * 0.6 + wf * 0.4;
@@ -216,7 +231,9 @@ void main() {
     // Adanos world.hlsl: vertex diffuse alpha shades ambient as lerp(.65,1,shade).
     float shade = clamp(vColor.r, 0.0, 1.0);
     float baked = mix(0.65, 1.0, shade);
-    vec3 col = base * (amb * baked + zoneSun * ndl);
+    float sunVisibility = sunShadow(vWorldPos, n);
+    vec3 localDiffuse = localLightDiffuse(vWorldPos, n);
+    vec3 col = base * (amb * baked + zoneSun * ndl * sunVisibility + localDiffuse);
     float fallAlpha = -1.0;
     if ((graphMode & 256) != 0) {
         // waterfall (G3 blend mode 7 'brighten'): flowing white veil, thicker towards the sheet's centre line
@@ -226,7 +243,7 @@ void main() {
         vec4 s1 = texture(tex, vec2(vUV.x * 1.13 + 0.31, vUV.y * 1.31 - pc.uTime * 0.73));
         float foam = s0.a * 0.68 + s1.a * 0.52;
         float streak = clamp((foam - 0.34) * 1.9, 0.0, 1.0);
-        col = vec3(0.88, 0.94, 1.0) * (amb * 0.55 + zoneSun * 0.18 + vec3(0.055));
+        col = vec3(0.88, 0.94, 1.0) * (amb * 0.55 + zoneSun * 0.18 * sunVisibility + localDiffuse * 0.5 + vec3(0.055));
         fallAlpha = clamp(streak * 0.58, 0.0, 0.68);
     }
 

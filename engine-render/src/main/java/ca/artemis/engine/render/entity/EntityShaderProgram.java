@@ -34,7 +34,8 @@ public class EntityShaderProgram extends ShaderProgram {
     protected DescriptorPool createDescriptorPool(VulkanDevice device) {
         return new DescriptorPool.Builder()
             .addPoolSize(DescriptorType.UNIFORM_BUFFER, MAX_DESCRIPTOR_SETS * 2)
-            .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER, MAX_DESCRIPTOR_SETS * 5)
+            .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER, MAX_DESCRIPTOR_SETS * 8)
+            .addPoolSize(DescriptorType.STORAGE_BUFFER, MAX_DESCRIPTOR_SETS)
             .setMaxSets(MAX_DESCRIPTOR_SETS)
             .build(device);
     }
@@ -57,6 +58,15 @@ public class EntityShaderProgram extends ShaderProgram {
                 .addDescriptorSetLayoutBinding(5, DescriptorType.UNIFORM_BUFFER, 1,
                     VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addDescriptorSetLayoutBinding(6, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                    VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                // forward materials use the same sun shadows and authored local lights as the deferred resolve
+                .addDescriptorSetLayoutBinding(7, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                    VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(8, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                    VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(9, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                    VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(10, DescriptorType.STORAGE_BUFFER, 1,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build(device)
         };
@@ -196,7 +206,7 @@ public class EntityShaderProgram extends ShaderProgram {
             .setDepthStencilState(new DepthStencilState()
                 .setDepthTestEnable(true).setDepthWriteEnable(false).setDepthCompareOp(VK11.VK_COMPARE_OP_LESS))
             .setColorBlendState(new ColorBlendState().addColorBlendAttachment(
-                new ColorBlendState.ColorBlendAttachment(true, VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT)))
+                new ColorBlendState.ColorBlendAttachment(true, VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT)))
             .setPushConstantRange(new PushConstantRange[]{new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT, 0, 8)})
             .setDescriptorSetLayouts(descriptorSetLayouts)
             .setRenderPass(renderPass)
@@ -219,7 +229,9 @@ public class EntityShaderProgram extends ShaderProgram {
         SurfaceSupportDetails surface = context.getSurfaceSupportDetails();
         ColorBlendState blend = new ColorBlendState();
         if (forward) {
-            int mask = VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT;
+            // HDR alpha belongs to the lighting resolve (the GI ambient-share metadata). Forward
+            // coverage alpha still participates in RGB blending, but must not overwrite that metadata.
+            int mask = VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT;
             blend.addColorBlendAttachment(additive
                 ? new ColorBlendState.ColorBlendAttachment(true, mask, VK11.VK_BLEND_FACTOR_SRC_ALPHA, VK11.VK_BLEND_FACTOR_ONE)
                 : new ColorBlendState.ColorBlendAttachment(true, mask));
@@ -327,7 +339,7 @@ public class EntityShaderProgram extends ShaderProgram {
 
     private GraphicsPipeline buildPipeline(VulkanDevice device, RenderPass renderPass, boolean depthWrite, boolean additive) {
         SurfaceSupportDetails surfaceSupportDetails = context.getSurfaceSupportDetails();
-        int colourMask = VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT;
+        int colourMask = VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT;
 
         return new GraphicsPipeline.Builder()
             .addShaderModule(createShaderModule(device, "shaders/world.vert", ShaderStageKind.VERTEX_SHADER))

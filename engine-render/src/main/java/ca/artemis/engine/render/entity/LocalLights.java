@@ -15,7 +15,8 @@ import ca.artemis.vulkan.api.memory.VulkanBuffer;
  * Authored Gothic 3 point lights decoded by the scene loader. Each frame the nearest lights to the camera
  * are copied into a per-frame storage buffer read by light.frag:
  *   vec4 header (x = count), then 2 vec4 per light: (pos xyz, radius), (rgb, intensity).
- * Selection is by distance only (lights behind the camera still light visible pixels near them).
+ * Selection is distance based with hysteresis. A few slots are reserved for lights that were just evicted,
+ * so their intensity fades out over several frames instead of popping at the selection cap.
  */
 public class LocalLights implements AutoCloseable {
 
@@ -25,6 +26,10 @@ public class LocalLights implements AutoCloseable {
     // the sun at close range; scale them to read as warm pools rather than daylight
     private static final float INTENSITY_SCALE = Float.parseFloat(System.getProperty("artemis.lightScale", "0.3"));
     private static final int FLOATS_PER_LIGHT = 8;
+    private static final float HYSTERESIS_METRES = Float.parseFloat(System.getProperty("artemis.lightHysteresis", "12"));
+    private static final float FADE_PER_SECOND = Float.parseFloat(System.getProperty("artemis.lightFadeRate", "6"));
+    private static final int FADE_SLOTS = Math.max(0, Math.min(MAX_LIGHTS / 4, Integer.getInteger("artemis.lightFadeSlots", 16)));
+    private static final int TARGET_LIGHTS = Math.max(1, MAX_LIGHTS - FADE_SLOTS);
 
     private final float[] data; // count * 8
     private final int count;
@@ -34,9 +39,14 @@ public class LocalLights implements AutoCloseable {
     private final VulkanMemoryAllocator allocator;
     private final long bytes = 16L + MAX_LIGHTS * 32L;
 
-    // scratch for selection
-    private final int[] selected = new int[MAX_LIGHTS];
-    private final float[] selectedDist = new float[MAX_LIGHTS];
+    // scratch for selection and persistent temporal-fade state
+    private final int[] selected = new int[TARGET_LIGHTS];
+    private final float[] selectedDist = new float[TARGET_LIGHTS];
+    private final boolean[] inTarget;
+    private final boolean[] nextTarget;
+    private final float[] fade;
+    private boolean selectionInitialized;
+    private long lastUpdateNanos;
 
     public LocalLights(VulkanMemoryAllocator allocator, int frames, float[] lightData) {
         if (lightData.length % FLOATS_PER_LIGHT != 0) {
@@ -45,6 +55,9 @@ public class LocalLights implements AutoCloseable {
         this.allocator = allocator;
         count = lightData.length / FLOATS_PER_LIGHT;
         data = lightData.clone();
+        inTarget = new boolean[count];
+        nextTarget = new boolean[count];
+        fade = new float[count];
         buffers = new VulkanBuffer[frames];
         views = new FloatBuffer[frames];
         allocations = new long[frames];
@@ -62,44 +75,72 @@ public class LocalLights implements AutoCloseable {
                 views[f].put(0, 0f);
             }
         }
-        System.out.println("[lights] " + count + " authored lights, up to " + MAX_LIGHTS + " within " + MAX_DISTANCE + " m per frame");
+        System.out.println("[lights] " + count + " authored lights, up to " + TARGET_LIGHTS + " selected within " + MAX_DISTANCE
+            + " m plus " + FADE_SLOTS + " fade-out slots");
     }
 
     public VulkanBuffer getBuffer(int frame) { return buffers[frame]; }
     public long getBytes() { return bytes; }
 
-    /** Pick the nearest lights to the camera and upload them for this frame; returns the number selected. */
+    /** Pick stable nearby lights and upload them for this frame; returns the number uploaded. */
     public int update(int frame, float cx, float cy, float cz) {
+        long now = System.nanoTime();
+        float dt = lastUpdateNanos == 0 ? 1f / 60f : Math.min(0.25f, (now - lastUpdateNanos) / 1e9f);
+        lastUpdateNanos = now;
+
         int n = 0;
-        float worst = Float.MAX_VALUE; // largest distance currently kept once the list is full
+        float worst = Float.MAX_VALUE; // largest hysteresis-adjusted distance currently kept once the list is full
         int worstIdx = -1;
         for (int i = 0; i < count; i++) {
             int o = i * FLOATS_PER_LIGHT;
             float dx = data[o] - cx, dy = data[o + 1] - cy, dz = data[o + 2] - cz;
             float d = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) - data[o + 3];
             if (d > MAX_DISTANCE) continue;
-            if (n < MAX_LIGHTS) {
-                selected[n] = i; selectedDist[n] = d; n++;
-                if (n == MAX_LIGHTS) {
-                    worst = -1f;
+            float rank = d - (inTarget[i] ? HYSTERESIS_METRES : 0f);
+            if (n < TARGET_LIGHTS) {
+                selected[n] = i; selectedDist[n] = rank; n++;
+                if (n == TARGET_LIGHTS) {
+                    worst = Float.NEGATIVE_INFINITY;
                     for (int k = 0; k < n; k++) if (selectedDist[k] > worst) { worst = selectedDist[k]; worstIdx = k; }
                 }
-            } else if (d < worst) {
-                selected[worstIdx] = i; selectedDist[worstIdx] = d;
-                worst = -1f;
+            } else if (rank < worst) {
+                selected[worstIdx] = i; selectedDist[worstIdx] = rank;
+                worst = Float.NEGATIVE_INFINITY;
                 for (int k = 0; k < n; k++) if (selectedDist[k] > worst) { worst = selectedDist[k]; worstIdx = k; }
             }
         }
-        FloatBuffer out = views[frame];
-        out.put(0, n);
-        for (int k = 0; k < n; k++) {
-            int o = selected[k] * FLOATS_PER_LIGHT;
-            int w = 4 + k * 8;
-            out.put(w, data[o]); out.put(w + 1, data[o + 1]); out.put(w + 2, data[o + 2]); out.put(w + 3, data[o + 3]);
-            out.put(w + 4, data[o + 4]); out.put(w + 5, data[o + 5]); out.put(w + 6, data[o + 6]); out.put(w + 7, data[o + 7] * INTENSITY_SCALE);
+
+        for (int i = 0; i < count; i++) nextTarget[i] = false;
+        for (int k = 0; k < n; k++) nextTarget[selected[k]] = true;
+        float fadeStep = dt * FADE_PER_SECOND;
+        boolean firstSelection = !selectionInitialized;
+        selectionInitialized = true;
+        for (int i = 0; i < count; i++) {
+            fade[i] = nextTarget[i]
+                ? (firstSelection ? 1f : Math.min(1f, fade[i] + fadeStep))
+                : Math.max(0f, fade[i] - fadeStep);
+            inTarget[i] = nextTarget[i];
         }
+
+        FloatBuffer out = views[frame];
+        int uploaded = 0;
+        for (int k = 0; k < n && uploaded < MAX_LIGHTS; k++) {
+            writeLight(out, uploaded++, selected[k], fade[selected[k]]);
+        }
+        for (int i = 0; i < count && uploaded < MAX_LIGHTS; i++) {
+            if (!inTarget[i] && fade[i] > 0f) writeLight(out, uploaded++, i, fade[i]);
+        }
+        out.put(0, uploaded);
         Vma.vmaFlushAllocation(allocator.getHandle(), allocations[frame], 0, VK11.VK_WHOLE_SIZE);
-        return n;
+        return uploaded;
+    }
+
+    private void writeLight(FloatBuffer out, int slot, int light, float intensityFade) {
+        int o = light * FLOATS_PER_LIGHT;
+        int w = 4 + slot * 8;
+        out.put(w, data[o]); out.put(w + 1, data[o + 1]); out.put(w + 2, data[o + 2]); out.put(w + 3, data[o + 3]);
+        out.put(w + 4, data[o + 4]); out.put(w + 5, data[o + 5]); out.put(w + 6, data[o + 6]);
+        out.put(w + 7, data[o + 7] * INTENSITY_SCALE * intensityFade);
     }
 
     public void close() {

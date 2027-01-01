@@ -41,28 +41,7 @@ layout(std430, set = 0, binding = 15) readonly buffer LocalLights {
     vec4 header;
     vec4 data[];
 } lights;
-
-vec3 localLightDiffuse(vec3 wp, vec3 n) {
-    vec3 sum = vec3(0.0);
-    int cnt = int(lights.header.x);
-    float t = ubo.camPos.w;
-    for (int i = 0; i < cnt; i++) {
-        vec4 pr = lights.data[2 * i];
-        vec3 L = pr.xyz - wp;
-        float d2 = dot(L, L);
-        float r2 = pr.w * pr.w;
-        if (d2 >= r2) continue;
-        float x = d2 / r2;
-        float att = (1.0 - x * x);
-        att = att * att / (d2 + 1.0);
-        vec4 ci = lights.data[2 * i + 1];
-        float ph = dot(pr.xyz, vec3(12.9898, 78.233, 37.719));
-        float flick = 1.0 + 0.12 * sin(t * 8.0 + ph) * sin(t * 3.1 + ph * 1.7);
-        float ndl = max(dot(n, L * inversesqrt(d2 + 1e-6)), 0.0);
-        sum += ci.rgb * ci.w * att * ndl * flick;
-    }
-    return sum;
-}
+#include "local_lights.glsl"
 
 vec3 skySample(int i, vec2 uv) {
     if (i == 0) return texture(sky0, uv).rgb;
@@ -312,42 +291,7 @@ vec3 skyRadiance(vec3 dir) {
 layout(set = 0, binding = 5) uniform sampler2D shadowMap0;
 layout(set = 0, binding = 6) uniform sampler2D shadowMap1;
 layout(set = 0, binding = 7) uniform sampler2D shadowMap2;
-
-float shadowTaps(sampler2D sm, vec2 uv, float depth) {
-    ivec2 size = textureSize(sm, 0);
-    ivec2 base = ivec2(floor(uv * vec2(size)));
-    float lit = 0.0;
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-            float d = texelFetch(sm, clamp(base + ivec2(x, y), ivec2(0), size - 1), 0).r;
-            lit += depth <= d ? 1.0 : 0.0;
-        }
-    }
-    return lit / 9.0;
-}
-
-// returns 1 = fully lit, 0 = fully shadowed
-float sunShadow(vec3 wp, vec3 n) {
-    if (ubo.shadow[12].w < 0.5) return 1.0;
-    float vz = -(ubo.view * vec4(wp, 1.0)).z;
-    int c;
-    if (vz < ubo.shadow[12].x) c = 0;
-    else if (vz < ubo.shadow[12].y) c = 1;
-    else if (vz < ubo.shadow[12].z) c = 2;
-    else return 1.0;
-    float texel = c == 0 ? ubo.shadow[13].x : (c == 1 ? ubo.shadow[13].y : ubo.shadow[13].z);
-    vec3 p = wp + n * texel * 1.5; // normal-offset bias
-    mat4 m = mat4(ubo.shadow[c * 4], ubo.shadow[c * 4 + 1], ubo.shadow[c * 4 + 2], ubo.shadow[c * 4 + 3]);
-    vec4 ls = m * vec4(p, 1.0);
-    vec2 uv = ls.xy * 0.5 + 0.5;
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || ls.z > 1.0) return 1.0;
-    float ndlS = max(dot(n, normalize(ubo.sunDir.xyz)), 0.0);
-    float depth = ls.z - max(0.0006 * (1.0 - ndlS), 0.0002);
-    float s = c == 0 ? shadowTaps(shadowMap0, uv, depth)
-            : (c == 1 ? shadowTaps(shadowMap1, uv, depth) : shadowTaps(shadowMap2, uv, depth));
-    float fade = smoothstep(ubo.shadow[12].z * 0.85, ubo.shadow[12].z, vz);
-    return mix(s, 1.0, fade);
-}
+#include "shadow_common.glsl"
 
 layout(input_attachment_index = 0, set = 0, binding = 1) uniform subpassInput gAlbedo;
 layout(input_attachment_index = 1, set = 0, binding = 2) uniform subpassInput gNormal;

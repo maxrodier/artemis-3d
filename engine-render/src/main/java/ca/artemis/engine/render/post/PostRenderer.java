@@ -54,7 +54,9 @@ import ca.artemis.engine.render.debug.HdrImageWriter;
  */
 public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, PostShaderProgram> {
 
-    private static final float EXPOSURE = floatProperty("artemis.exposure", 6.0f);
+    // 6.0 was calibrated while the thresholded bloom mix multiplied most of the scene by 0.7;
+    // additive bloom keeps the same base exposure at 6.0 * 0.7.
+    private static final float EXPOSURE = floatProperty("artemis.exposure", 4.2f);
     private static final float BLOOM_STRENGTH = floatProperty("artemis.bloomStrength", 0.30f);
     private static final float BLOOM_THRESHOLD = floatProperty("artemis.bloomThreshold", 1.0f);
     private static final float BLOOM_RADIUS = floatProperty("artemis.bloomRadius", 1.0f);

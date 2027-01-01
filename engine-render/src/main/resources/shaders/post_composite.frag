@@ -61,8 +61,9 @@ void main() {
     vec3 narrowBloom = max(texture(bloomTex, fragTexCoord).rgb, vec3(0.0));
     vec3 wideBloom = max(texture(wideBloomTex, fragTexCoord).rgb, vec3(0.0));
     vec3 bloom = narrowBloom * 0.65 + wideBloom * 0.85;
-    // Adanos blends bloom energy-conservingly rather than adding it on top.
-    hdr = mix(hdr, bloom, clamp(pc.bloomStrength, 0.0, 1.0));
+    // The bright pass is thresholded, so replacing the scene with that sparse residual
+    // would darken every non-blooming pixel. Bloom is additional scattered energy here.
+    hdr += bloom * clamp(pc.bloomStrength, 0.0, 1.0);
     vec3 display = agxDisplay(hdr * pc.exposure);
     outColour = vec4(inverseSrgb(display), 1.0);
 }
