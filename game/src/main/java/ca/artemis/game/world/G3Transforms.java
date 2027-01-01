@@ -58,9 +58,10 @@ public final class G3Transforms {
     }
 
     /**
-     * Build the matrix for a world-baked mesh (landscape cells). Unlike regular
-     * entity-local meshes, these vertices already live in Gothic world space and
-     * must not receive the local-mesh mirror correction.
+     * Build the matrix for a world-baked mesh (landscape cells, static xcmsh meshes,
+     * and embedded painted vegetation). Unlike regular entity-local meshes, these
+     * vertices already live in Gothic world space and must not receive the
+     * local-mesh mirror correction.
      */
     public static float[] worldBakedMatrix(float[] m12) {
         float[] g3 = new float[16];

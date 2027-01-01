@@ -36,6 +36,20 @@ layout(location = 4) flat out float vGrassFade;
 layout(location = 5) flat out float vFade;
 layout(location = 6) flat out vec3 vInstanceTint;
 
+mat3 affineNormalMatrix(mat4 m) {
+    vec3 x = m[0].xyz;
+    vec3 y = m[1].xyz;
+    vec3 z = m[2].xyz;
+    float xx = dot(x, x);
+    float yy = dot(y, y);
+    float zz = dot(z, z);
+    float scale = (sqrt(xx) + sqrt(yy) + sqrt(zz)) / 3.0;
+    return mat3(
+        x * (scale / max(xx, 1e-8)),
+        y * (scale / max(yy, 1e-8)),
+        z * (scale / max(zz, 1e-8)));
+}
+
 void main() {
     mat4 im = mat4(inInst0, inInst1, inInst2, inInst3);
     int graphMode = int(pc.uGraphMode + 0.5);
@@ -51,6 +65,7 @@ void main() {
     im[1].w = 0.0;
     im[2].w = 0.0;
     vInstanceTint = paintedGrass ? instanceTint : vec3(1.0);
+    mat3 normalTransform = affineNormalMatrix(im);
     if (pc.uWater > 2.5) {
         // Adanos tree impostor card: cylindrical (horizontal-only) billboard about the tree's
         // vertical axis, a continuous 8-way view index selects/blends two baked frames.
@@ -67,7 +82,7 @@ void main() {
         float vi = atan(th.x, th.z) * 4.0 / 3.14159265;
         vi = vi - 8.0 * floor(vi / 8.0);
         vWorldPos = cwp.xyz;
-        vWorldNorm = normalize(rot * normalize(vec3(th.x, 0.35, th.z)));
+        vWorldNorm = normalize(normalTransform * normalize(vec3(th.x, 0.35, th.z)));
         vUV = vec2(inUV.x, 1.0 - inUV.y);
         vColor = vec4(vi, 0.0, 0.0, 1.0);
         vGrassFade = 1.0;
@@ -99,7 +114,7 @@ void main() {
         return;
     }
     vec4 wp = im * vec4(inPos, 1.0);
-    vec3 worldNormal = mat3(im) * inNorm;
+    vec3 worldNormal = normalTransform * inNorm;
     if ((graphMode & 128) != 0) {
         // legacy (non-exact) trees: flat cards in the card's x/y plane around a shared camera-plane basis;
         // the rows of the view matrix are the camera's world-space right/up axes (no camera roll).
@@ -112,7 +127,7 @@ void main() {
         vec3 radial = right * cardOffset.x * scale + up * cardOffset.y * scale;
         wp = vec4(centerWorld + radial, 1.0);
         float rl = length(radial);
-        vec3 baseNormal = mat3(im) * inNorm;
+        vec3 baseNormal = normalTransform * inNorm;
         worldNormal = rl > 0.0001 ? normalize(baseNormal + radial / rl) : baseNormal;
     } else if ((graphMode & 64) != 0) {
         // SpeedTreeRT leaf cards share one camera-plane basis per tree in Adanos;
@@ -137,7 +152,7 @@ void main() {
         // rounded-card normal is what gives dense canopies their bright outer edges.
         float rl = length(offset);
         vec3 localNormal = inNorm + (rl > 0.0001 ? offset / rl : vec3(0.0));
-        worldNormal = normalize(mat3(im) * localNormal);
+        worldNormal = normalize(normalTransform * localNormal);
     }
 
     vWorldPos = wp.xyz;

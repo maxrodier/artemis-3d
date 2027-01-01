@@ -32,6 +32,13 @@ The first implementation pass is complete and the main static-shape bug is resol
 - **Grass shadow fade is aligned with the color pass.** Both passes use the same ordered 4x4 visibility test, so grass does not continue casting full shadows after its visible pixels dissolve.
 - **Validation result:** the fixed Faring close-up changed from flat ribbons/rectangular pale mats into upright grass and wheat/crop clumps. Validation-enabled smoke, resize, and 1080p route captures are clean (`validation_lines=0`). `G3PakTests` passes 99/99, including the crop mesh-name and tint byte-order checks.
 
+Review follow-up evidence:
+
+- Adanos `world.hlsl` uses `linearWrap` in its default world diffuse-material evaluation and explicitly uses the same sampler for grass and tree impostor diffuse sampling. The repeat-addressing change is therefore not merely a vegetation-specific hypothesis; it is the oracle baseline for ordinary wrap-based world materials. Material-specific sampler exceptions can still exist, but evidence must be per material before adding another global mode.
+- The same oracle shader defines `GrassInstance { world, norm, color }`. This confirms two implementation directions: vegetation has a separate normal transform under non-uniform scale, and the matrix bottom-row tint packing is only a temporary substitute for a dedicated per-instance stream.
+- `world.vert` now uses the inverse-transpose equivalent for rotation/axis-scale affine instance matrices when transforming normals. Plain `mat3(instance)` remains correct only for uniform scale and is not the vegetation rule.
+- An exact-pose Adanos close-up capture of the Faring vegetation hillside has been compared with the fixed Artemis view. The comparison supports retaining direct byte/255 tint multiplication for now: Adanos renders scene-linear HDR, the shader multiplies the sampled diffuse by the float instance color without an in-shader gamma conversion, and the current Artemis vegetation is already generally darker than the oracle because of missing GI/water/background lighting. There is no visual evidence for an additional `pow(tint, 2.2)` darkening at this time.
+
 Representative local captures (not committed):
 
 ```text
@@ -178,6 +185,7 @@ Define shadow behavior explicitly instead of inheriting it accidentally.
 - Determine from the oracle whether painted grass casts shadows and whether participation changes by cascade or vegetation tier.
 - Leading hypothesis: near alpha-tested grass does participate in the original shadow path. The generic Adanos shadow vertex path evaluates grass deformation, and its shadow pixel path applies the same ordered `lodClip` fade as the color path.
 - Color and shadow passes must use the same grass distance fade/dither decision. A plant must not fade out visually while continuing to cast a full shadow.
+- Staggered cascade refreshes can retain the previous frame's ordered-fade decision in a cascade that is not redrawn. Characterize this temporal lag against the oracle before forcing additional cascade refreshes; blind refresh amplification would defeat the staggered-shadow performance design.
 - The shadow pass must use the same diffuse alpha cutout semantics as the color pass.
 - If far-cascade grass shadows are too expensive, restrict them only after oracle comparison documents the visual difference; treat that as a deliberate performance deviation, not exact parity.
 
@@ -246,4 +254,4 @@ The work is complete when:
 - What are the exact default/high-tier grass fade distances and thinning rules in the original configuration?
 - Which shadow cascades, if any, include painted grass in the original, and does participation depend on vegetation tier?
 - Is the matrix bottom-row tint packing the best long-term transport, or should vegetation move to an expanded/side-band instance stream when the instance layout is next redesigned?
-- Does the original multiply tint in stored-sRGB space or in a linear lighting space? The current implementation uses the renderer's linear albedo path; the visual difference is small but should be oracle-checked.
+- Does Adanos' CPU-side grass-instance upload pre-convert placement tint before storing it as float RGB? The shader evidence and exact-pose comparison currently favor direct byte/255 multiplication in linear HDR, so no gamma-space correction is applied unless contrary evidence appears.
