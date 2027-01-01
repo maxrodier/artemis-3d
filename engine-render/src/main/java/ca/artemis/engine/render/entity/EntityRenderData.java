@@ -198,6 +198,10 @@ public class EntityRenderData extends RenderData {
         return localLights;
     }
 
+    public Environment getEnvironment() {
+        return environment;
+    }
+
     private static FlyCamera createSpawnCamera(RenderWorld world, long windowId) {
         String override = System.getProperty("campos");
         if (override != null) {
@@ -356,7 +360,7 @@ public class EntityRenderData extends RenderData {
         u[8] = Environment.MOON_TINT[0]; u[9] = Environment.MOON_TINT[1]; u[10] = Environment.MOON_TINT[2]; u[11] = 0f;
         float altKm = Math.max(0.0005f, Math.min(20f, camera.eye()[2] * 0.001f));
         u[12] = altKm; u[13] = GROUND_ALBEDO; u[14] = 0.15f; u[15] = MIE_SCALE;
-        for (int i = 0; i < 3; i++) u[16 + i] = Environment.NIGHT_FLOOR_UP[i] * Environment.LIGHT_PI;
+        for (int i = 0; i < 3; i++) u[16 + i] = environment.nightFloorUp[i] * Environment.LIGHT_PI;
         u[19] = Environment.SUN_DISK_GAIN;
         return u;
     }

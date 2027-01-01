@@ -11,7 +11,8 @@ import ca.artemis.engine.core.Keyboard;
  *
  * Keys: T pause/resume the clock, Y / U scrub time backward / forward (2 hours per second held).
  * Properties: -Dartemis.time=15.5 (start hour), -Dartemis.dayMinutes=12 (real minutes per day,
- * 0 = clock stopped).
+ * 0 = clock stopped), -Dartemis.autoExposure=true, -Dartemis.exposure=4.2,
+ * -Dartemis.nightExposure=18, -Dartemis.nightFloorScale=0.1.
  */
 public class Environment {
 
@@ -31,6 +32,10 @@ public class Environment {
     public final float[] groundAmbient = new float[3];
     public final float[] fogColor = new float[3];   // also used as the sky clear colour
     public float sunElevationDeg;
+    /** Scene-linear post exposure for the current light level. */
+    public float exposure;
+    /** Twilight/night ambient floor in render linear-light units. */
+    public final float[] nightFloorUp = new float[3];
 
     // --- physically based sky (atmosphere mode): the only CPU-side inputs the LUT passes need ---
     /** The sky LUT convention is albedo * pi * L; this tree's lighting has no pi factor (legacy noon sun = 1.98), hence 1. */
@@ -39,7 +44,9 @@ public class Environment {
     public static final float MOON_ILLUM = 0.115f * Float.parseFloat(System.getProperty("artemis.moonScale", "1.0"));
     public static final float SUN_DISK_GAIN = Float.parseFloat(System.getProperty("artemis.sunDisk", "4.0"));
     public static final float[] MOON_TINT = {0.737f, 0.997f, 1.82f};
-    public static final float[] NIGHT_FLOOR_UP = {0.020f, 0.030f, 0.065f}; // x LIGHT_PI (the legacy night sky constants)
+    public static final float[] LEGACY_NIGHT_FLOOR_UP = {0.020f, 0.030f, 0.065f};
+    public static final float[] ORACLE_NIGHT_AMBIENT_UP = {0.040f, 0.050f, 0.085f};
+    public static final float[] ORACLE_DAY_AMBIENT_UP = {0.480f, 0.530f, 0.580f};
     /** weight of moonlight in the atmosphere state: the legacy (1 - dayAmount) */
     public float moonWeight() { return 1f - smooth(-2f, 8f, sunElevationDeg); }
     /** 0..1 cloud cover from Weather: dims the sun, desaturates ambient/fog (set before update) */
@@ -60,10 +67,54 @@ public class Environment {
     /** keyframes: {hour, panorama index} (hours past 24 wrap: before 4.6 h we use hour + 24) */
     private static final float[][] SKY_KEYS = {
         {4.6f, 0}, {5.8f, 1}, {9.0f, 2}, {12.0f, 3}, {15.5f, 4}, {18.0f, 5}, {18.6f, 6}, {19.4f, 0}, {28.6f, 0}};
-    /** sun elevation keyframes (hour, degrees): follow the baked sun heights of the panoramas */
-    private static final float[][] SUN_EL = {
-        {4.6f, -25}, {5.0f, -10}, {5.8f, 3}, {9.0f, 40}, {12.0f, 50}, {15.5f, 19}, {18.0f, 6}, {18.6f, -8}, {19.4f, -30}, {28.6f, -30}};
+    /**
+     * Oracle sun direction keyframes, in render coordinates (east, north, up), every two hours.
+     * The original environment's long day rises at 06:00 and sets at 22:00; interpolating and
+     * renormalizing these keys reproduces the reference vectors at odd hours as well.
+     */
+    private static final float[][] SUN_DIR_KEYS = {
+        {-0.7071068f,  0.3535534f, -0.6123724f}, // 00
+        { 0.0000000f,  0.5000000f, -0.8660254f}, // 02
+        { 0.7071068f,  0.3535534f, -0.6123724f}, // 04
+        { 1.0000000f,  0.0000000f,  0.0000000f}, // 06
+        { 0.9238795f, -0.1913417f,  0.3314136f}, // 08
+        { 0.7071068f, -0.3535534f,  0.6123724f}, // 10
+        { 0.3826834f, -0.4619398f,  0.8001031f}, // 12
+        { 0.0000000f, -0.5000000f,  0.8660254f}, // 14
+        {-0.3826834f, -0.4619398f,  0.8001031f}, // 16
+        {-0.7071068f, -0.3535534f,  0.6123724f}, // 18
+        {-0.9238795f, -0.1913417f,  0.3314136f}, // 20
+        {-1.0000000f,  0.0000000f,  0.0000000f}, // 22
+    };
     private static final float MOON_ELEVATION_DEG = 12f;
+
+    private static void oracleSunDirection(float hour, float[] out) {
+        float wrapped = ((hour % 24f) + 24f) % 24f;
+        int key = Math.min((int) (wrapped * 0.5f), SUN_DIR_KEYS.length - 1);
+        int next = (key + 1) % SUN_DIR_KEYS.length;
+        float t = wrapped * 0.5f - key;
+        for (int i = 0; i < 3; i++) {
+            out[i] = SUN_DIR_KEYS[key][i] + (SUN_DIR_KEYS[next][i] - SUN_DIR_KEYS[key][i]) * t;
+        }
+        float length = (float) Math.sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+        for (int i = 0; i < 3; i++) out[i] /= length;
+    }
+
+    /** Oracle ambient daylight factor: full from 06:00 through 22:00, with four-hour smoothstep transitions. */
+    private static float oracleAmbientDayFactor(float hour) {
+        float h = ((hour % 24f) + 24f) % 24f;
+        if (h >= 6f && h <= 22f) return 1f;
+        if (h > 2f && h < 6f) {
+            float t = (h - 2f) * 0.25f;
+            return t * t * (3f - 2f * t);
+        }
+        float evening = h < 22f ? h + 24f : h;
+        if (evening > 22f && evening < 26f) {
+            float t = (evening - 22f) * 0.25f;
+            return 1f - t * t * (3f - 2f * t);
+        }
+        return 0f;
+    }
 
     public void setSky(float[] lightAz, float[][] horizon, float[] exposure) {
         this.skyLightAz = lightAz;
@@ -73,21 +124,15 @@ public class Environment {
         recompute();
     }
 
-    private static float keyEval(float[][] keys, float h, int idx) {
-        for (int i = 0; i + 1 < keys.length; i++) {
-            if (h >= keys[i][0] && h < keys[i + 1][0]) {
-                float t = (h - keys[i][0]) / (keys[i + 1][0] - keys[i][0]);
-                t = t * t * (3f - 2f * t);
-                return keys[i][idx] + (keys[i + 1][idx] - keys[i][idx]) * t;
-            }
-        }
-        return keys[keys.length - 1][idx];
-    }
     /** scale for Gothic 3 baked vertex light, which is time-independent in the data: fades with daylight */
     public float bakedLightScale = 1f;
 
     private static final float MOON_SCALE = Float.parseFloat(System.getProperty("artemis.moonScale", "1.0"));
     private static final float NIGHT_BAKED_LIGHT = Float.parseFloat(System.getProperty("artemis.bakedNight", "0.12"));
+    private static final boolean AUTO_EXPOSURE = Boolean.parseBoolean(System.getProperty("artemis.autoExposure", "true"));
+    private static final float DAY_EXPOSURE = Float.parseFloat(System.getProperty("artemis.exposure", "4.2"));
+    private static final float NIGHT_EXPOSURE = Float.parseFloat(System.getProperty("artemis.nightExposure", "18.0"));
+    private static final float NIGHT_FLOOR_SCALE = Float.parseFloat(System.getProperty("artemis.nightFloorScale", "0.1"));
 
     public Environment() {
         float dayMinutes = Float.parseFloat(System.getProperty("artemis.dayMinutes", "12"));
@@ -143,13 +188,12 @@ public class Environment {
 
     private void recompute() {
         float h = hour < 4.6f ? hour + 24f : hour;
-        float az = (float) (-Math.PI * (hour - 6f) / 12f);
-        float el = (float) Math.toRadians(keyEval(SUN_EL, h, 1));
+        float[] sun = new float[3];
+        oracleSunDirection(hour, sun);
+        float el = (float) Math.asin(sun[2]);
         float elDeg = (float) Math.toDegrees(el);
+        float az = (float) Math.atan2(sun[1], sun[0]);
         sunElevationDeg = elDeg;
-
-        float ce = (float) Math.cos(el);
-        float[] sun = {(float) Math.cos(az) * ce, (float) Math.sin(az) * ce, (float) Math.sin(el)};
 
         float dayAmount = smooth(-2f, 8f, elDeg);          // sun contribution
         float twilight = smooth(-8f, 10f, elDeg);          // ambient / sky brightness
@@ -182,6 +226,15 @@ public class Environment {
         for (int i = 0; i < 3; i++) lightColor[i] = sunCol[i] * dayAmount + moonCol[i] * (1f - dayAmount);
 
         daylight = 0.03f + 0.97f * twilight;
+        float oracleAmbientDay = oracleAmbientDayFactor(hour);
+        for (int i = 0; i < 3; i++) {
+            float oracleAmbient = ORACLE_NIGHT_AMBIENT_UP[i]
+                + (ORACLE_DAY_AMBIENT_UP[i] - ORACLE_NIGHT_AMBIENT_UP[i]) * oracleAmbientDay;
+            nightFloorUp[i] = LEGACY_NIGHT_FLOOR_UP[i] + oracleAmbient * NIGHT_FLOOR_SCALE;
+        }
+        exposure = AUTO_EXPOSURE
+            ? DAY_EXPOSURE + (NIGHT_EXPOSURE - DAY_EXPOSURE) * (1f - twilight)
+            : DAY_EXPOSURE;
         float oc = overcast;
         for (int i = 0; i < 3; i++) lightColor[i] *= 1f - 0.9f * oc;
 

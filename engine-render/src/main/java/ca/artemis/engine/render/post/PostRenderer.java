@@ -53,9 +53,8 @@ import ca.artemis.engine.render.debug.HdrImageWriter;
  */
 public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, PostShaderProgram> {
 
-    // 6.0 was calibrated while the thresholded bloom mix multiplied most of the scene by 0.7;
-    // additive bloom keeps the same base exposure at 6.0 * 0.7.
-    private static final float EXPOSURE = floatProperty("artemis.exposure", 4.2f);
+    // artemis.exposure is the daylight/base exposure; Environment adapts it toward
+    // artemis.nightExposure as the sun and sky light fade.
     private static final float BLOOM_STRENGTH = floatProperty("artemis.bloomStrength", 0.30f);
     private static final float BLOOM_THRESHOLD = floatProperty("artemis.bloomThreshold", 1.0f);
     private static final float BLOOM_RADIUS = floatProperty("artemis.bloomRadius", 1.0f);
@@ -546,7 +545,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), output.getHandle(), output.getWidth(), output.getHeight(),
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
         drawFullscreen(stack, commandBuffer, shaderProgram.getCompositePipeline(), renderData.getCompositeSet(frameIndex),
-            EXPOSURE, BLOOM_STRENGTH, SATURATION, POST_ENABLED ? 1.0f : 0.0f);
+            renderData.getExposure(), BLOOM_STRENGTH, SATURATION, POST_ENABLED ? 1.0f : 0.0f);
         commandBuffer.endRenderPassCmd();
         recordFramebufferCapture(commandBuffer, stack, frameIndex);
 

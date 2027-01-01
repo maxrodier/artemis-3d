@@ -167,6 +167,10 @@ public class PostRenderData extends RenderData {
         refreshTargets(context);
     }
 
+    public float getExposure() {
+        return entityRenderer.getRenderData().getEnvironment().exposure;
+    }
+
     public Quad getQuad() {
         return quad;
     }
