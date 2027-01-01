@@ -200,6 +200,7 @@ GET  /resources
 GET  /stats
 GET  /requests/{id}
 POST /framebuffer/capture?output=frame.png
+POST /time-of-day?hour=12.0
 POST /buffers/{resource}/dump?output=buffer.bin
 POST /buffers/dump-all
 ```
@@ -232,6 +233,11 @@ curl -X POST \
 curl -X POST \
   -H "X-Artemis-Debug-Token: $TOKEN" \
   "$BASE/buffers/entity.camera%5B0%5D/dump?output=camera0.bin"
+
+# Set the renderer clock to noon:
+curl -X POST \
+  -H "X-Artemis-Debug-Token: $TOKEN" \
+  "$BASE/time-of-day?hour=12.0"
 ```
 
 ## Renderer notes

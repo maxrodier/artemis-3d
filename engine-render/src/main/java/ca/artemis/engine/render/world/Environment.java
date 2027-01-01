@@ -96,6 +96,14 @@ public class Environment {
         recompute();
     }
 
+    public void setHour(float hour) {
+        if(!Float.isFinite(hour) || hour < 0f || hour >= 24f) {
+            throw new IllegalArgumentException("hour must be finite and in the range [0, 24)");
+        }
+        this.hour = hour;
+        recompute();
+    }
+
     public void update(float dt, Keyboard kb) {
         if (kb.isKeyPressed(GLFW.GLFW_KEY_T)) running = !running;
         if (running) hour += hoursPerSecond * dt;

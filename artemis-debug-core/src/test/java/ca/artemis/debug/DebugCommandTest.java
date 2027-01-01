@@ -20,6 +20,10 @@ class DebugCommandTest {
         assertEquals(DebugCommandType.DUMP_BUFFER, buffer.type());
         assertEquals(Optional.of("sprite.vertex[0]"), buffer.resourceName());
         assertEquals(DebugCommandType.DUMP_ALL_BUFFERS, all.type());
+
+        DebugCommand time = DebugCommand.setTimeOfDay(12f);
+        assertEquals(DebugCommandType.SET_TIME_OF_DAY, time.type());
+        assertEquals(Optional.of(12f), time.numericValue());
     }
 
     @Test
@@ -32,10 +36,18 @@ class DebugCommandTest {
     @Test
     void validatesTypeSpecificShape() {
         assertThrows(IllegalArgumentException.class,
-            () -> new DebugCommand(DebugCommandType.DUMP_BUFFER, Optional.empty(), Optional.empty()));
+            () -> new DebugCommand(DebugCommandType.DUMP_BUFFER, Optional.empty(), Optional.empty(), Optional.empty()));
         assertThrows(IllegalArgumentException.class,
-            () -> new DebugCommand(DebugCommandType.CAPTURE_FRAMEBUFFER, Optional.of("sprite.index"), Optional.empty()));
+            () -> new DebugCommand(DebugCommandType.CAPTURE_FRAMEBUFFER, Optional.of("sprite.index"), Optional.empty(), Optional.empty()));
         assertThrows(IllegalArgumentException.class,
-            () -> new DebugCommand(DebugCommandType.DUMP_ALL_BUFFERS, Optional.empty(), Optional.of("all.bin")));
+            () -> new DebugCommand(DebugCommandType.DUMP_ALL_BUFFERS, Optional.empty(), Optional.of("all.bin"), Optional.empty()));
+    }
+
+    @Test
+    void validatesTimeOfDayHour() {
+        assertThrows(IllegalArgumentException.class, () -> DebugCommand.setTimeOfDay(-0.1f));
+        assertThrows(IllegalArgumentException.class, () -> DebugCommand.setTimeOfDay(24f));
+        assertThrows(IllegalArgumentException.class, () -> DebugCommand.setTimeOfDay(Float.NaN));
+        assertThrows(IllegalArgumentException.class, () -> DebugCommand.setTimeOfDay(Float.POSITIVE_INFINITY));
     }
 }

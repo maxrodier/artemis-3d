@@ -209,6 +209,10 @@ public class ArtemisRenderingEngine extends RenderingEngine {
                 case DUMP_BUFFER -> pendingCommand.complete(dumpDebugBuffer(
                     pendingCommand.command().resourceName().orElseThrow(), pendingCommand.command().outputName(), stack));
                 case DUMP_ALL_BUFFERS -> pendingCommand.complete(dumpAllDebugBuffers(stack));
+                case SET_TIME_OF_DAY -> {
+                    entityRenderer.getRenderData().setTimeOfDay(pendingCommand.command().numericValue().orElseThrow());
+                    pendingCommand.complete(List.of());
+                }
             }
         } catch(Exception e) {
             pendingCommand.fail(e.getMessage() == null ? "Debug command failed" : e.getMessage());

@@ -142,6 +142,31 @@ class HttpDebugServerTest {
         assertEquals(false, stats.get("renderingSuspended").asBoolean());
     }
 
+
+    @Test
+    void timeOfDaySubmitsNumericHourCommand() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/time-of-day?hour=12")
+            .POST(HttpRequest.BodyPublishers.noBody())).build());
+
+        assertEquals(202, response.statusCode());
+        assertEquals("set-time-of-day", objectMapper.readTree(response.body()).get("type").asText());
+        DebugCommandCenter.PendingCommand pending = context.commandCenter.poll().orElseThrow();
+        assertEquals(Optional.of(12f), pending.command().numericValue());
+    }
+
+    @Test
+    void timeOfDayRejectsMissingOrInvalidHourBeforeSubmission() throws Exception {
+        int initialRequestCount = context.submittedCount;
+
+        assertEquals(400, send(authorized(request("/time-of-day")
+            .POST(HttpRequest.BodyPublishers.noBody())).build()).statusCode());
+        assertEquals(400, send(authorized(request("/time-of-day?hour=never")
+            .POST(HttpRequest.BodyPublishers.noBody())).build()).statusCode());
+        assertEquals(400, send(authorized(request("/time-of-day?hour=24")
+            .POST(HttpRequest.BodyPublishers.noBody())).build()).statusCode());
+        assertEquals(initialRequestCount, context.submittedCount);
+    }
+
     @Test
     void unknownEndpointsReturnNotFound() throws Exception {
         HttpResponse<String> response = send(authorized(request("/missing")).build());

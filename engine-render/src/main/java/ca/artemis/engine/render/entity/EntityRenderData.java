@@ -148,6 +148,10 @@ public class EntityRenderData extends RenderData {
     public float followDistance = 4.5f;
     public float followHeight = 2.0f;
 
+    public void setTimeOfDay(float hour) {
+        environment.setHour(hour);
+    }
+
     public EntityRenderData(RenderWorld world, RenderWeather weather, float[] zoneData,
             VulkanContext context, EntityRenderer entityRenderer, Keyboard keyboard, Mouse mouse, long windowId) {
         if (zoneData.length != ZoneUniformLayout.ZONE_DATA_FLOATS) {

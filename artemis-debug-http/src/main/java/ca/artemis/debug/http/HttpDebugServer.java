@@ -104,6 +104,9 @@ final class HttpDebugServer implements AutoCloseable {
             } else if("POST".equals(method) && path.equals(API_ROOT + "/framebuffer/capture")) {
                 DebugRequestSnapshot snapshot = context.submit(DebugCommand.captureFramebuffer(outputName(query)));
                 sendJson(exchange, 202, requestNode(snapshot));
+            } else if("POST".equals(method) && path.equals(API_ROOT + "/time-of-day")) {
+                DebugRequestSnapshot snapshot = context.submit(DebugCommand.setTimeOfDay(parseHour(query)));
+                sendJson(exchange, 202, requestNode(snapshot));
             } else if("POST".equals(method) && path.equals(API_ROOT + "/buffers/dump-all")) {
                 DebugRequestSnapshot snapshot = context.submit(DebugCommand.dumpAllBuffers());
                 sendJson(exchange, 202, requestNode(snapshot));
@@ -208,6 +211,18 @@ final class HttpDebugServer implements AutoCloseable {
 
     private static Optional<String> outputName(Map<String, String> query) {
         return Optional.ofNullable(query.get("output"));
+    }
+
+    private static float parseHour(Map<String, String> query) {
+        String value = query.get("hour");
+        if(value == null || value.isBlank()) {
+            throw new HttpStatusException(400, "bad-request", "Missing required query parameter: hour");
+        }
+        try {
+            return Float.parseFloat(value);
+        } catch(NumberFormatException e) {
+            throw new HttpStatusException(400, "bad-request", "hour must be a finite number in the range [0, 24)");
+        }
     }
 
     private boolean isAuthorized(HttpExchange exchange) {
