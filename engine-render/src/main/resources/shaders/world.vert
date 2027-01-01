@@ -34,13 +34,23 @@ layout(location = 2) out vec2 vUV;
 layout(location = 3) out vec4 vColor;
 layout(location = 4) flat out float vGrassFade;
 layout(location = 5) flat out float vFade;
+layout(location = 6) flat out vec3 vInstanceTint;
 
 void main() {
     mat4 im = mat4(inInst0, inInst1, inInst2, inInst3);
+    int graphMode = int(pc.uGraphMode + 0.5);
+    // Painted grass carries its authored RGB tint in the three always-zero affine
+    // bottom-row slots. Grass has no LOD crossfade; other mesh types keep using
+    // im[0].w for that metadata. Restore the matrix before any transform.
+    vec3 instanceTint = vec3(im[0].w, im[1].w, im[2].w);
+    bool paintedGrass = (graphMode & 32) != 0;
     // per-instance LOD crossfade code rides in the unused bottom-row element m30:
     // 0 = none, 1+p = incoming at progress p, -(1+p) = outgoing at progress p
-    vFade = im[0].w;
+    vFade = paintedGrass ? 0.0 : im[0].w;
     im[0].w = 0.0;
+    im[1].w = 0.0;
+    im[2].w = 0.0;
+    vInstanceTint = paintedGrass ? instanceTint : vec3(1.0);
     if (pc.uWater > 2.5) {
         // Adanos tree impostor card: cylindrical (horizontal-only) billboard about the tree's
         // vertical axis, a continuous 8-way view index selects/blends two baked frames.
@@ -90,7 +100,7 @@ void main() {
     }
     vec4 wp = im * vec4(inPos, 1.0);
     vec3 worldNormal = mat3(im) * inNorm;
-    if ((int(pc.uGraphMode + 0.5) & 128) != 0) {
+    if ((graphMode & 128) != 0) {
         // legacy (non-exact) trees: flat cards in the card's x/y plane around a shared camera-plane basis;
         // the rows of the view matrix are the camera's world-space right/up axes (no camera roll).
         vec3 center = inColor.yzw;
@@ -104,7 +114,7 @@ void main() {
         float rl = length(radial);
         vec3 baseNormal = mat3(im) * inNorm;
         worldNormal = rl > 0.0001 ? normalize(baseNormal + radial / rl) : baseNormal;
-    } else if ((int(pc.uGraphMode + 0.5) & 64) != 0) {
+    } else if ((graphMode & 64) != 0) {
         // SpeedTreeRT leaf cards share one camera-plane basis per tree in Adanos;
         // they are not independent look-at billboards aimed at the eye. Adanos
         // transforms the camera forward into tree-local space and builds yaw/pitch
@@ -132,11 +142,13 @@ void main() {
 
     vWorldPos = wp.xyz;
     vWorldNorm = worldNormal;
-    vUV = vec2(inUV.x, 1.0 - inUV.y); // OBJ vt is bottom-up (OpenGL); our images are top-down
+    // xcmsh UVs are pre-flipped during upload; invert them here to recover the
+    // authored V. Embedded painted vegetation is not pre-flipped.
+    vUV = vec2(inUV.x, paintedGrass ? inUV.y : 1.0 - inUV.y);
     vColor = inColor;
     // Adanos high vegetation tier: fade start is one third of the 150 m
     // grass distance, measured once from the plant's origin rather than per pixel.
-    vGrassFade = (int(pc.uGraphMode + 0.5) & 32) != 0
+    vGrassFade = paintedGrass
         ? 1.0 - smoothstep(50.0, 150.0, distance(im[3].xyz, ubo.camPos.xyz))
         : 1.0;
     gl_Position = ubo.proj * ubo.view * wp;

@@ -9,7 +9,18 @@ layout(push_constant) uniform PC {
 } pc;
 
 layout(location = 0) in vec2 vUV;
+layout(location = 1) flat in float vGrassFade;
 
 void main() {
+    int graphMode = int(pc.graphMode + 0.5);
+    if ((graphMode & 32) != 0) {
+        // Same ordered grass fade as the color pass: a plant must not keep casting
+        // a full shadow after its visible geometry has dissolved.
+        if (vGrassFade <= 0.0) discard;
+        ivec2 bp = ivec2(gl_FragCoord.xy) & 3;
+        int bayer[16] = int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
+        float threshold = (float(bayer[bp.y * 4 + bp.x]) + 0.5) / 16.0;
+        if (threshold >= vGrassFade) discard;
+    }
     if (pc.alphaRef > 0.0 && texture(tex, vUV).a < pc.alphaRef) discard;
 }

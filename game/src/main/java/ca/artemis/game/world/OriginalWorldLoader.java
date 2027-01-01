@@ -359,7 +359,7 @@ public class OriginalWorldLoader {
                 for (G3Vegetation.Placement placement : vegetation.placements()) {
                     String key = meshKeys.get((placement.meshType() << 16) | placement.meshIndex());
                     if (key == null) continue;
-                    float[] renderMatrix = G3Transforms.instanceMatrix(vegetationMatrix(placement));
+                    float[] renderMatrix = vegetationRenderMatrix(placement);
                     scan.instancesByVegMesh.computeIfAbsent(key, k -> new ArrayList<>()).add(renderMatrix);
                     scan.vegetationPlacements++;
                 }
@@ -368,6 +368,18 @@ public class OriginalWorldLoader {
                 System.out.println("[original] vegetation parse failed in " + entity.name() + ": " + e.getMessage());
             }
         }
+    }
+
+    private static float[] vegetationRenderMatrix(G3Vegetation.Placement placement) {
+        float[] g3 = vegetationMatrix(placement);
+        float[] render = G3Transforms.worldBakedMatrix(g3);
+        // Painted-grass instances have no LOD crossfade. Use the three always-zero
+        // affine bottom-row slots to carry the authored RGB tint to the shader; the
+        // vertex stage restores them to zero before transforming geometry.
+        render[3] = placement.colorRed();
+        render[7] = placement.colorGreen();
+        render[11] = placement.colorBlue();
+        return render;
     }
 
     private static float[] vegetationMatrix(G3Vegetation.Placement placement) {
@@ -409,8 +421,8 @@ public class OriginalWorldLoader {
     private void loadGeometryAndMaterials(G3Vfs vfs, Scan scan, AssetLocator meshLocator,
             AssetLocator materialLocator, AssetLocator imageLocator, AssetLocator speedTreeLocator) throws IOException {
         sampler = new VulkanSampler.Builder().setMaxLod(32)
-            .setAddressModeU(VK11.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT)
-            .setAddressModeV(VK11.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT)
+            .setAddressModeU(VK11.VK_SAMPLER_ADDRESS_MODE_REPEAT)
+            .setAddressModeV(VK11.VK_SAMPLER_ADDRESS_MODE_REPEAT)
             .build(device);
         Map<String, GpuMesh> geometryByKey = new LinkedHashMap<>();
         Map<String, GpuMesh[]> meshLodsByKey = new LinkedHashMap<>();
@@ -960,8 +972,8 @@ public class OriginalWorldLoader {
                 vertices[dst + 6] = mesh.uvs[v * 2];
                 vertices[dst + 7] = mesh.uvs[v * 2 + 1];
             }
-            // Painted-vegetation tint is stored per placement rather than per vertex.
-            // The existing instance stream has no tint channel yet, so keep neutral.
+            // Painted-vegetation tint is stored per placement in the instance matrix,
+            // so the vertex color channels remain neutral.
             vertices[dst + 8] = 1f;
             vertices[dst + 9] = 0f;
             vertices[dst + 10] = 0f;

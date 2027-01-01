@@ -33,6 +33,7 @@ layout(location = 2) in vec2 vUV;
 layout(location = 3) in vec4 vColor;
 layout(location = 4) flat in float vGrassFade;
 layout(location = 5) flat in float vFade;
+layout(location = 6) flat in vec3 vInstanceTint;
 
 layout(location = 0) out vec4 outAlbedo;  // rgb albedo
 layout(location = 1) out vec4 outNormal;  // world normal xyz
@@ -81,6 +82,7 @@ void main() {
             texel = colorA;
         }
     }
+    if ((graphMode & 32) != 0) texel.rgb *= vInstanceTint;
     if ((graphMode & 32) != 0) {
         // Adanos dissolves grass with the same 4x4 ordered clip used for LOD
         // fades. The vertex stage supplies one fade value for the whole plant.

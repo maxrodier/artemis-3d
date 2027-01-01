@@ -2,7 +2,7 @@
 
 ## Problem statement
 
-Painted small vegetation — grass, herbs, ferns, bushes, and underbrush stored in `eCVegetation_PS` property sets — currently looks materially different from the original game. In close-up captures it reads as repetitive dark-green ribbons or flat mats draped over terrain and rocks instead of varied, planted tufts with volume.
+Painted small vegetation — grass, herbs, ferns, bushes, and underbrush stored in `eCVegetation_PS` property sets — originally looked materially different from the original game in Artemis. In close-up captures it read as repetitive dark-green ribbons or flat mats draped over terrain and rocks instead of varied, planted tufts with volume.
 
 This document is about the painted vegetation system only. SpeedTree trunks, branches, leaf cards, and tree impostors are separate systems and are out of scope except where they share shader or transform infrastructure.
 
@@ -17,22 +17,41 @@ Facts established from the original data and the current renderer:
 - Some apparent carpet density is authored. Several archetypes are already multi-plant patches several metres wide, not individual plants.
 - Alpha cutout is at least partly working; the artifacts are not simply opaque rectangles.
 - Archetype UVs often lie outside `[0,1]` and include negative coordinates. Correct atlas sampling therefore depends on the exact combination of texture wrapping/mirroring and shader V-flip.
-- The original Adanos grass path is a special instanced pipeline. It uses per-instance color, grass-specific fade, wind bending, and body/push deformation. Artemis currently treats painted vegetation largely as ordinary rigid static geometry.
-- Artemis currently ignores the placement color, so large areas use identical neutral tinting and lose authored hue/brightness variation.
-- The current vegetation transform uses the generic `G3Transforms.instanceMatrix` path. That path is validated for ordinary entities, but painted vegetation has not been independently validated and may not share the same mesh-basis/mirroring convention.
+- The original Adanos grass path is a special instanced pipeline. It uses per-instance color, grass-specific fade, wind bending, and body/push deformation. Artemis still treats painted vegetation largely as rigid static geometry, although the first recovery pass now carries vegetation-specific UV, tint, and fade semantics through that path.
+- Before this recovery work, Artemis ignored the placement color, so large areas used identical neutral tinting and lost authored hue/brightness variation.
+- Static `.xcmsh` meshes use `G3Transforms.worldBakedMatrix` and render correctly. Before this recovery work, painted vegetation used `G3Transforms.instanceMatrix`, whose extra local-Z mirror correction made vegetation mirrored relative to the static-prop convention. Trees still use `instanceMatrix`; vegetation is now split out without changing tree behavior.
 - The shader's grass normal adjustment — blending vegetation normals mostly toward the ground/up normal — is broadly consistent with the original lighting model and should not be assumed wrong.
 
-## Diagnosis
+## Implementation status after the first recovery pass
 
-The most likely explanation is not one single export bug. The current image is consistent with correct raw vegetation geometry being rendered through an incomplete generic static-mesh path:
+The first implementation pass is complete and the main static-shape bug is resolved:
 
-1. the vegetation instance transform may use the wrong basis/mirror conversion;
-2. negative/out-of-range atlas UVs may not be sampled with original wrap/flip semantics;
-3. per-instance placement color is missing;
-4. grass-specific shading, fading, thinning, and wind/flexibility semantics are missing;
-5. the authored wide multi-plant patches make these errors especially visible.
+- **UV semantics solved.** The embedded archetypes keep their authored V coordinate; because xcmsh UVs are pre-flipped during upload and flipped back in the shader, vegetation must bypass that second shader flip. The shared world sampler must use ordinary repeat, matching Adanos' `linearWrap` sampler. The decisive evidence is archetype identity recovered from the embedded `MeshFilePath` property: mesh 5 is `G3_Brush_Plant_Crops_01.xcmsh`. Repeat plus raw V selects the wheat/crop sprite from the herb atlas, while the old mirror plus flipped-V path selected unrelated leaves/dirt and produced the rectangular pale mat artifacts.
+- **Transform basis solved.** The embedded vegetation vertex, UV, and index streams are byte-identical to the corresponding source `.xcmsh` streams (tested explicitly for the crops archetype). Painted vegetation therefore uses the same validated `worldBakedMatrix` family as static xcmsh/landscape geometry. The legacy `instanceMatrix` A/B diagnostic was removed after validation.
+- **Placement tint is implemented.** The serialized little-endian BGRA payload is read as ARGB integer bits (red bits 16-23, green 8-15, blue 0-7). A unit test pins the byte order using the first original placement. RGB tint is transported in the three affine bottom-row matrix slots and restored to zero in both color and shadow vertex shaders. This packing was chosen because painted grass has no LOD crossfade metadata; it must be revisited if vegetation ever uses those slots.
+- **Grass shadow fade is aligned with the color pass.** Both passes use the same ordered 4x4 visibility test, so grass does not continue casting full shadows after its visible pixels dissolve.
+- **Validation result:** the fixed Faring close-up changed from flat ribbons/rectangular pale mats into upright grass and wheat/crop clumps. Validation-enabled smoke, resize, and 1080p route captures are clean (`validation_lines=0`). `G3PakTests` passes 99/99, including the crop mesh-name and tint byte-order checks.
 
-The transform and UV issues are the two correctness-critical unknowns. The missing tint is confirmed. Missing wind is real but mostly affects motion rather than the static silhouette.
+Representative local captures (not committed):
+
+```text
+target/debug-captures/faring-veg-world-repeat-rawuv-tint.png     # corrected
+target/debug-captures/faring-veg-instance-repeat-rawuv-tint.png  # transform A/B
+target/debug-captures/faring-veg-world-mirror-tint.png           # old wrong UV matrix
+target/debug-captures/faring-veg-world-repeat-tint.png           # repeat + wrong V flip
+```
+
+## Original diagnosis
+
+The original image was not explained by one single export bug. It was consistent with correct raw vegetation geometry being rendered through an incomplete generic static-mesh path:
+
+1. the vegetation instance transform used the entity-local mirror conversion rather than the validated static/world-baked convention;
+2. negative/out-of-range atlas UVs were sampled with the wrong wrap/V-flip combination;
+3. per-instance placement color was missing;
+4. grass-specific shading, fading, thinning, and wind/flexibility semantics were missing;
+5. the authored wide multi-plant patches made these errors especially visible.
+
+The first recovery pass confirms that the UV matrix was the dominant visible bug. The missing tint and transform inconsistency were also real. Missing wind is real but mostly affects motion rather than the static silhouette.
 
 ## Goals
 
@@ -52,6 +71,8 @@ The transform and UV issues are the two correctness-critical unknowns. The missi
 
 ### Phase 0 — make the system measurable
 
+Status: partially complete. Mesh identity, UV ranges, tint values, matrix conventions, and fixed-camera captures were sufficient for the first pass; a reusable isolated-archetype scene remains useful.
+
 Add temporary diagnostics before changing visuals:
 
 - Dump a few representative placements with mesh type/index, archetype texture, position, quaternion, scales, color, archetype bounds, UV range, and resulting render matrix.
@@ -68,11 +89,14 @@ Deliverable: a short evidence table saying whether transform, UV addressing, tin
 
 ### Phase 1 — validate and fix the vegetation transform
 
+Status: complete. Embedded streams are exact raw xcmsh data, so the validated static xcmsh world-baked basis applies.
+
 Create a dedicated vegetation transform path instead of silently reusing the generic entity conversion.
 
-- Compare the current `instanceMatrix` result with g3dit's interpretation and, where possible, an original close-up capture.
-- Determine whether painted vegetation meshes use the same mirror convention as ordinary static meshes or the simpler baked/world-space convention.
-- Encode the correct conversion in a clearly named function such as `G3Transforms.vegetationMatrix`.
+- Test the world-baked/static-mesh convention first: it is the leading hypothesis because painted vegetation is also local-space archetype geometry and correctly rendered static meshes no longer use the entity-local mirror correction.
+- Render isolated archetypes with the current `instanceMatrix` conversion and the world-baked conversion as an A/B debug switch.
+- Compare both variants with g3dit's interpretation and, where possible, an original close-up capture.
+- Encode the winning conversion in a clearly named function such as `G3Transforms.vegetationMatrix`; do not change the tree placement path, which still uses `instanceMatrix`.
 - Unit-test it with fixed synthetic quaternions and scale values:
   - identity rotation remains upright;
   - yaw rotation rotates around the correct world axis;
@@ -85,19 +109,23 @@ Validation: isolated archetypes must stand upright, rotate around their base, an
 
 ### Phase 2 — validate and fix atlas UV semantics
 
+Status: complete for the dominant herb composite atlas path. Repeat addressing plus authored vegetation V is now the default.
+
 Do not clamp or “repair” negative/out-of-range UVs. They are meaningful atlas coordinates.
 
-- Determine the original effective sampler behavior for vegetation diffuse textures.
+- Audit the original effective sampler behavior for all world materials, not only vegetation: Artemis previously used `MIRRORED_REPEAT` for the shared world sampler, so a repeat-versus-mirror mistake would also affect terrain and props with out-of-range UVs.
 - Test the exact matrix of current choices:
   - repeat versus mirrored-repeat;
   - raw texture V versus shader-flipped V;
   - negative coordinate behavior.
-- If DirectX-style integer mirroring differs from Vulkan `MIRRORED_REPEAT` at exact integer boundaries, implement the required wrapping behavior explicitly or select the correct sampler mode.
-- Keep UV correction centralized in the vegetation vertex/material path rather than adding ad-hoc per-texture hacks.
+- Vulkan `MIRRORED_REPEAT` matches Direct3D mirror mode at integer boundaries, so no special integer-boundary emulation is needed.
+- If the original behavior is ordinary repeat, fix the shared world sampler globally after capture validation. Use a vegetation-specific override only if evidence shows vegetation was an exception.
 
 Validation: each inspected archetype must select the intended herb/fern/bush sprite from the composite atlas, verified against the extracted atlas locally without committing it.
 
 ### Phase 3 — implement per-instance placement tint
+
+Status: implemented and byte-order-tested.
 
 This is already confirmed original behavior.
 
@@ -111,6 +139,8 @@ Validation: repeated instances of the same archetype must show the authored vari
 
 ### Phase 4 — formalize grass material semantics
 
+Status: partially complete. Vegetation is flag 32 with raw-V/tint/fade handling; full original shading semantics and Batch-D integration remain open.
+
 Make painted vegetation a distinct material/render category rather than relying on pseudo-material conventions alone.
 
 Required semantics:
@@ -118,7 +148,7 @@ Required semantics:
 - masked alpha-tested coverage using the authored reference value;
 - two-sided rasterization/no backface culling for vegetation cards;
 - authored geometric normals retained for silhouette/orientation, then blended mostly toward ground/up for lighting as in the original;
-- no backface normal inversion for grass cards unless oracle evidence requires it;
+- no `gl_FrontFacing` normal inversion for grass cards: this is a deliberate vegetation exception to the Batch-D two-sided-surface normal rule because the original grass path keeps authored normals, even though ordinary two-sided surfaces may flip backface normals;
 - grass distance fade measured from the plant origin;
 - thin-foliage GI metadata remains correct.
 
@@ -127,6 +157,8 @@ Do not fold vegetation into tree-card flags 64/128. Those bits encode SpeedTree 
 Validation: vegetation lighting should resemble the ground it grows from without losing all shape; there should be no rectangular halos, black card backs, or hard GI occlusion walls.
 
 ### Phase 5 — implement grass density/fade behavior accurately
+
+Status: first continuous ordered fade implemented; exact tier distances/thinning remain open.
 
 After correctness is stable:
 
@@ -137,7 +169,23 @@ After correctness is stable:
 
 Validation: no visible popping at close/mid range, no holes in meadows, and no large frame-time regression.
 
-### Phase 6 — wind and flexibility
+### Phase 6 — grass shadow behavior
+
+Status: first implementation complete; cascade participation and oracle comparison remain open.
+
+Define shadow behavior explicitly instead of inheriting it accidentally.
+
+- Determine from the oracle whether painted grass casts shadows and whether participation changes by cascade or vegetation tier.
+- Leading hypothesis: near alpha-tested grass does participate in the original shadow path. The generic Adanos shadow vertex path evaluates grass deformation, and its shadow pixel path applies the same ordered `lodClip` fade as the color path.
+- Color and shadow passes must use the same grass distance fade/dither decision. A plant must not fade out visually while continuing to cast a full shadow.
+- The shadow pass must use the same diffuse alpha cutout semantics as the color pass.
+- If far-cascade grass shadows are too expensive, restrict them only after oracle comparison documents the visual difference; treat that as a deliberate performance deviation, not exact parity.
+
+Validation: no dangling vegetation shadows beyond the color fade radius, no rectangular alpha-card shadows, and no large near-field shadow acne/peter-panning regression.
+
+### Phase 7 — wind and flexibility
+
+Status: not started.
 
 Implement motion only after static correctness passes.
 
@@ -150,7 +198,9 @@ Implement motion only after static correctness passes.
 
 Validation: static frame shape must remain correct with wind disabled; moving vegetation must not rotate whole patches as rigid cards.
 
-### Phase 7 — performance hardening
+### Phase 8 — performance hardening
+
+Status: not started.
 
 Only after semantic correctness:
 
@@ -175,7 +225,8 @@ For every phase:
    - per-instance color variation;
    - no rectangular card artifacts;
    - no vegetation growing sideways across rocks unless authored placement does so;
-   - no new holes or distance popping.
+   - no new holes or distance popping;
+   - no dangling grass shadows after the visible grass has faded.
 6. Record representative GPU timings, especially G-buffer and forward-pass cost.
 
 ## Acceptance criteria
@@ -191,8 +242,8 @@ The work is complete when:
 
 ## Open questions
 
-- Does painted vegetation use the same mirror/basis convention as ordinary static entities, or a separate baked convention?
-- Exactly which sampler addressing mode did the original vegetation shader use, especially for negative UVs?
 - Is per-vertex flexibility recoverable from original archetype/material data, or must it be synthesized?
 - What are the exact default/high-tier grass fade distances and thinning rules in the original configuration?
-- Should vegetation instance color be carried in expanded instance vertices, a parallel vertex stream, or a small storage buffer once LOD metadata is accounted for?
+- Which shadow cascades, if any, include painted grass in the original, and does participation depend on vegetation tier?
+- Is the matrix bottom-row tint packing the best long-term transport, or should vegetation move to an expanded/side-band instance stream when the instance layout is next redesigned?
+- Does the original multiply tint in stored-sRGB space or in a linear lighting space? The current implementation uses the renderer's linear albedo path; the visual difference is small but should be oracle-checked.

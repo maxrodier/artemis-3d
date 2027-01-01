@@ -26,11 +26,20 @@ layout(push_constant) uniform PC {
 } pc;
 
 layout(location = 0) out vec2 vUV;
+layout(location = 1) flat out float vGrassFade;
 
 void main() {
     mat4 im = mat4(inInst0, inInst1, inInst2, inInst3);
     vec3 localPos = inPos;
     int graphMode = int(pc.graphMode + 0.5);
+    // Painted grass uses those bottom-row slots for its instance tint in the color
+    // pass. They are metadata, not part of the affine transform.
+    im[0].w = 0.0;
+    im[1].w = 0.0;
+    im[2].w = 0.0;
+    vGrassFade = (graphMode & 32) != 0
+        ? 1.0 - smoothstep(50.0, 150.0, distance(im[3].xyz, ubo.camPos.xyz))
+        : 1.0;
     if ((graphMode & 128) != 0) {
         // Legacy tree cards: the shadow silhouette has to use the same camera-plane
         // card geometry as the colour pass, not the unrotated source quad.
@@ -61,5 +70,6 @@ void main() {
         }
         gl_Position = pc.lightVP * (im * vec4(localPos, 1.0));
     }
-    vUV = vec2(inUV.x, 1.0 - inUV.y);
+    // Same xcmsh pre-flip round trip as the color pass; vegetation keeps authored V.
+    vUV = vec2(inUV.x, (graphMode & 32) != 0 ? inUV.y : 1.0 - inUV.y);
 }

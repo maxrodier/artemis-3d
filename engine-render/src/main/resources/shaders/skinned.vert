@@ -44,6 +44,7 @@ layout(location = 2) out vec2 vUV;
 layout(location = 3) out vec4 vColor;
 layout(location = 4) flat out float vGrassFade;
 layout(location = 5) flat out float vFade;
+layout(location = 6) flat out vec3 vInstanceTint;
 
 void main() {
     mat4 im = mat4(inInst0, inInst1, inInst2, inInst3);
@@ -68,5 +69,6 @@ void main() {
     vColor = vec4(0.0, 0.0, 0.0, 1.0); // dynamic character: no baked static light, full AO
     vGrassFade = 1.0;
     vFade = 0.0;
+    vInstanceTint = vec3(1.0);
     gl_Position = ubo.proj * ubo.view * wp;
 }

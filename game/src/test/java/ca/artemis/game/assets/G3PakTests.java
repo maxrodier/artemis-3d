@@ -251,9 +251,29 @@ public class G3PakTests {
                 check("vegetation placement count", vegetation.placements().size() == 2302 || vegetation.placements().size() == 2277, "placements " + vegetation.placements().size());
                 check("vegetation first texture", "G3_Nature_Plant_Herbs_Composit_01_Diffuse_S1.dds".equals(vegetation.meshes().get(0).diffuseTexture()),
                     vegetation.meshes().get(0).diffuseTexture());
+                check("vegetation crop source mesh path", vegetation.meshes().get(5).meshFilePath() != null
+                    && vegetation.meshes().get(5).meshFilePath().endsWith("G3_Brush_Plant_Crops_01.xcmsh"),
+                    String.valueOf(vegetation.meshes().get(5).meshFilePath()));
+                G3Vegetation.Placement firstPlant = vegetation.placements().get(0);
+                check("vegetation tint channel order", firstPlant.colorArgb() == 0xffe2decf
+                    && Math.abs(firstPlant.colorRed() - 0xE2 / 255f) < 0.0001f
+                    && Math.abs(firstPlant.colorGreen() - 0xDE / 255f) < 0.0001f
+                    && Math.abs(firstPlant.colorBlue() - 0xCF / 255f) < 0.0001f,
+                    Integer.toHexString(firstPlant.colorArgb()));
                 check("vegetation first placement sector position", Math.abs(vegetation.placements().get(0).x() - 90426.91f) < 0.05f
                     && Math.abs(vegetation.placements().get(0).z() + 19599.846f) < 0.05f,
                     vegetation.placements().get(0).x() + "," + vegetation.placements().get(0).z());
+
+                try (G3Vfs compiledMeshes = G3Vfs.open(data, java.util.List.of("_compiledMesh"))) {
+                    Xcmsh cropSource = Xcmsh.parse(compiledMeshes.read("g3_objects_myrtana_brushes_01/g3_brush_plant_crops_01.xcmsh"));
+                    G3Vegetation.Mesh cropEmbedded = vegetation.meshes().get(5);
+                    check("vegetation crop source element count", cropSource.elements().size() == 1,
+                        "elements " + cropSource.elements().size());
+                    Xcmsh.MeshElement cropElement = cropSource.elements().get(0);
+                    check("vegetation crop positions are raw xcmsh", java.util.Arrays.equals(cropElement.positions(), cropEmbedded.positions()), "positions differ");
+                    check("vegetation crop UVs are raw xcmsh", java.util.Arrays.equals(cropElement.texCoords(), cropEmbedded.uvs()), "uvs differ");
+                    check("vegetation crop indices are raw xcmsh", java.util.Arrays.equals(cropElement.indices(), cropEmbedded.indices()), "indices differ");
+                }
             }
 
             byte[] compiledBytes = projectNodes.read("G3_World_01/Myrtana/_Level/G3_Myrtana_01_Levelmesh_01/G3_Myrtana_Landscape_02_SpG.node");

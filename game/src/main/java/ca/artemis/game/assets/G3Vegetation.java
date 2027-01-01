@@ -22,17 +22,19 @@ public final class G3Vegetation {
         private final int type;
         private final int index;
         private final String diffuseTexture;
+        private final String meshFilePath;
         private final float[] positions;
         private final float[] normals;
         private final float[] uvs;
         private final int[] indices;
         private final float[] bounds;
 
-        private Mesh(int type, int index, String diffuseTexture, float[] positions, float[] normals,
+        private Mesh(int type, int index, String diffuseTexture, String meshFilePath, float[] positions, float[] normals,
                 float[] uvs, int[] indices, float[] bounds) {
             this.type = type;
             this.index = index;
             this.diffuseTexture = diffuseTexture;
+            this.meshFilePath = meshFilePath;
             this.positions = positions;
             this.normals = normals;
             this.uvs = uvs;
@@ -43,6 +45,8 @@ public final class G3Vegetation {
         public int type() { return type; }
         public int index() { return index; }
         public String diffuseTexture() { return diffuseTexture; }
+        /** Original source mesh path recorded in the embedded vegetation archetype, when present. */
+        public String meshFilePath() { return meshFilePath; }
         /** xyz cm, original Gothic mesh-local coordinates. */
         public float[] positions() { return positions; }
         public float[] normals() { return normals; }
@@ -90,8 +94,15 @@ public final class G3Vegetation {
         public float qw() { return qw; }
         public float scaleWidth() { return scaleWidth; }
         public float scaleHeight() { return scaleHeight; }
-        /** Serialized little-endian BGRA tint/alpha payload. */
+        /**
+         * Serialized little-endian BGRA payload. Read as a little-endian integer this
+         * has the conventional ARGB bit layout: alpha in bits 24-31, red in 16-23,
+         * green in 8-15, and blue in 0-7.
+         */
         public int colorArgb() { return colorArgb; }
+        public float colorRed() { return ((colorArgb >>> 16) & 0xff) / 255f; }
+        public float colorGreen() { return ((colorArgb >>> 8) & 0xff) / 255f; }
+        public float colorBlue() { return (colorArgb & 0xff) / 255f; }
     }
 
     private final List<Mesh> meshes;
@@ -167,13 +178,17 @@ public final class G3Vegetation {
         reader.skip(2); // property class version
         int propertyCount = reader.s32();
         if (propertyCount < 0 || propertyCount > 256) throw new IOException("invalid vegetation mesh property count " + propertyCount);
+        String meshFilePath = null;
         for (int i = 0; i < propertyCount; i++) {
-            reader.entry();
-            reader.entry();
+            String propertyName = reader.entry();
+            reader.entry(); // property type
             reader.skip(2);
             int payloadSize = reader.s32();
             if (payloadSize < 0) throw new IOException("negative vegetation mesh property size");
-            reader.skip(payloadSize);
+            int payloadEnd = reader.position() + payloadSize;
+            if (payloadEnd > reader.size()) throw new IOException("vegetation mesh property outside payload");
+            if ("MeshFilePath".equals(propertyName) && payloadSize >= 2) meshFilePath = reader.entry();
+            reader.seek(payloadEnd);
         }
         reader.u16(); // mesh class version
 
@@ -187,7 +202,7 @@ public final class G3Vegetation {
         float[] uvs = prefixedVectorList(reader, 2);
         int[] indices = prefixedIntList(reader);
         reader.seek(objectEnd); // tolerate trailing serialization-compatible padding
-        return new Mesh(meshType, meshIndex, diffuseTexture, positions, normals, uvs, indices, bounds);
+        return new Mesh(meshType, meshIndex, diffuseTexture, meshFilePath, positions, normals, uvs, indices, bounds);
     }
 
     private static float[] prefixedVectorList(Reader reader, int components) throws IOException {
