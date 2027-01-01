@@ -20,7 +20,6 @@ import ca.artemis.vulkan.api.pipeline.ShaderUtils.ShaderStageKind;
 import ca.artemis.vulkan.api.pipeline.VertexInputState;
 import ca.artemis.vulkan.api.pipeline.ViewportState;
 import ca.artemis.engine.render.vulkan.ShaderProgram;
-import ca.artemis.engine.render.RenderConfig;
 
 public class EntityShaderProgram extends ShaderProgram {
 
@@ -77,7 +76,7 @@ public class EntityShaderProgram extends ShaderProgram {
     private GraphicsPipeline blendPipeline;
     private GraphicsPipeline additivePipeline;
 
-    // deferred mode only: lighting resolve pipeline (subpass 1) with its own descriptor layout + pool
+    // lighting resolve pipeline (subpass 1) with its own descriptor layout + pool
     private GraphicsPipeline lightPipeline;
     private DescriptorSetLayout lightLayout;
     private DescriptorPool lightPool;
@@ -122,11 +121,7 @@ public class EntityShaderProgram extends ShaderProgram {
 
     @Override
     protected GraphicsPipeline createGraphicsPipeline(VulkanDevice device, RenderPass renderPass) {
-        if (RenderConfig.DEFERRED) return createDeferredPipelines(device, renderPass);
-        this.blendPipeline = buildPipeline(device, renderPass, false);
-        this.additivePipeline = buildPipeline(device, renderPass, false, true);
-        this.skinnedPipeline = buildSkinnedPipeline(device, renderPass);
-        return buildPipeline(device, renderPass, true);
+        return createDeferredPipelines(device, renderPass);
     }
 
     private static ColorBlendState.ColorBlendAttachment noBlend() {
@@ -285,16 +280,11 @@ public class EntityShaderProgram extends ShaderProgram {
         }
         SurfaceSupportDetails surface = context.getSurfaceSupportDetails();
         int w = surface.getSurfaceExtent().width(), h = surface.getSurfaceExtent().height();
-        boolean deferred = RenderConfig.DEFERRED;
-        ColorBlendState blend = new ColorBlendState();
-        if (deferred) {
-            blend.addColorBlendAttachment(noBlend()).addColorBlendAttachment(noBlend()).addColorBlendAttachment(noBlend());
-        } else {
-            blend.addColorBlendAttachment(new ColorBlendState.ColorBlendAttachment(true, VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT | VK11.VK_COLOR_COMPONENT_A_BIT));
-        }
+        ColorBlendState blend = new ColorBlendState()
+            .addColorBlendAttachment(noBlend()).addColorBlendAttachment(noBlend()).addColorBlendAttachment(noBlend());
         return new GraphicsPipeline.Builder()
             .addShaderModule(createShaderModule(device, "shaders/skinned.vert", ShaderStageKind.VERTEX_SHADER))
-            .addShaderModule(createShaderModule(device, deferred ? "shaders/gbuffer.frag" : "shaders/world.frag", ShaderStageKind.FRAGMENT_SHADER))
+            .addShaderModule(createShaderModule(device, "shaders/gbuffer.frag", ShaderStageKind.FRAGMENT_SHADER))
             .setVertexInputState(new VertexInputState()
                 .addBinding(new VertexInputState.VertexInputBindingDescription(0, 48, VK11.VK_VERTEX_INPUT_RATE_VERTEX)
                     .addAttributes(0, VK11.VK_FORMAT_R32G32B32_SFLOAT, 0)
@@ -333,50 +323,4 @@ public class EntityShaderProgram extends ShaderProgram {
             .build(device);
     }
 
-    private GraphicsPipeline buildPipeline(VulkanDevice device, RenderPass renderPass, boolean depthWrite) {
-        return buildPipeline(device, renderPass, depthWrite, false);
-    }
-
-    private GraphicsPipeline buildPipeline(VulkanDevice device, RenderPass renderPass, boolean depthWrite, boolean additive) {
-        SurfaceSupportDetails surfaceSupportDetails = context.getSurfaceSupportDetails();
-        int colourMask = VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT;
-
-        return new GraphicsPipeline.Builder()
-            .addShaderModule(createShaderModule(device, "shaders/world.vert", ShaderStageKind.VERTEX_SHADER))
-            .addShaderModule(createShaderModule(device, "shaders/world.frag", ShaderStageKind.FRAGMENT_SHADER))
-            .setVertexInputState(new VertexInputState()
-                // binding 0: mesh vertex, pos3+norm3+uv2+color4 = 48 bytes, per-vertex
-                .addBinding(new VertexInputState.VertexInputBindingDescription(0, 48, VK11.VK_VERTEX_INPUT_RATE_VERTEX)
-                    .addAttributes(0, VK11.VK_FORMAT_R32G32B32_SFLOAT, 0)
-                    .addAttributes(1, VK11.VK_FORMAT_R32G32B32_SFLOAT, 12)
-                    .addAttributes(2, VK11.VK_FORMAT_R32G32_SFLOAT, 24)
-                    .addAttributes(7, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 32))
-                // binding 1: instance matrix, 4xvec4 = 64 bytes, per-instance
-                .addBinding(new VertexInputState.VertexInputBindingDescription(1, 64, VK11.VK_VERTEX_INPUT_RATE_INSTANCE)
-                    .addAttributes(3, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 0)
-                    .addAttributes(4, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 16)
-                    .addAttributes(5, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 32)
-                    .addAttributes(6, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 48)))
-            .setViewportState(new ViewportState()
-                .addViewport(new ViewportState.Viewport(0, 0, surfaceSupportDetails.getSurfaceExtent().width(), surfaceSupportDetails.getSurfaceExtent().height(), 0.0f, 1.0f))
-                .addScissors(new ViewportState.Scissor(0, 0, surfaceSupportDetails.getSurfaceExtent().width(), surfaceSupportDetails.getSurfaceExtent().height())))
-            .setRasterizationState(new RasterizationState()
-                .setCullMode(VK11.VK_CULL_MODE_NONE)
-                .setFrontFace(VK11.VK_FRONT_FACE_COUNTER_CLOCKWISE)
-                .setDepthBiasEnable(true))
-            .setDepthStencilState(new DepthStencilState()
-                .setDepthTestEnable(true)
-                .setDepthWriteEnable(depthWrite)
-                .setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
-            .setColorBlendState(new ColorBlendState()
-                .addColorBlendAttachment(additive
-                    ? new ColorBlendState.ColorBlendAttachment(true, colourMask, VK11.VK_BLEND_FACTOR_SRC_ALPHA, VK11.VK_BLEND_FACTOR_ONE)
-                    : new ColorBlendState.ColorBlendAttachment(true, colourMask)))
-            .setPushConstantRange(new PushConstantRange[]{
-                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36)})
-            .addDynamicState(VK11.VK_DYNAMIC_STATE_DEPTH_BIAS)
-            .setDescriptorSetLayouts(descriptorSetLayouts)
-            .setRenderPass(renderPass)
-            .build(device);
-    }
 }

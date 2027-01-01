@@ -15,7 +15,6 @@ import org.lwjgl.vulkan.VK11;
 
 import static ca.artemis.game.world.GpuUploader.toByteBuffer;
 
-import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.vulkan.api.context.VulkanDevice;
 import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
 import ca.artemis.vulkan.api.memory.MemoryIntent;
@@ -60,7 +59,6 @@ public class OriginalWorldLoader {
     private static final float CENTER_Y_CM = Float.parseFloat(System.getProperty("artemis.originalCenterY", "5300"));
     private static final float CENTER_Z_CM = Float.parseFloat(System.getProperty("artemis.originalCenterZ", "-11500"));
     private static final int RADIUS_SECTORS = Integer.getInteger("artemis.originalRadiusSectors", 1);
-    private static final boolean MESH_WORLD_BASIS = !"legacy".equals(System.getProperty("artemis.meshBasis", "world"));
     private static final boolean LOAD_VEGETATION = Boolean.parseBoolean(System.getProperty("artemis.originalVegetation", "true"));
     private static final boolean LOAD_SPEEDTREES = Boolean.parseBoolean(System.getProperty("artemis.originalSpeedTrees", "true"));
 
@@ -304,9 +302,7 @@ public class OriginalWorldLoader {
                 }
 
                 float[] matrix12 = matrix12(entity.worldMatrix());
-                float[] renderMatrix = landscape || MESH_WORLD_BASIS
-                    ? G3Transforms.worldBakedMatrix(matrix12)
-                    : G3Transforms.instanceMatrix(matrix12);
+                float[] renderMatrix = G3Transforms.worldBakedMatrix(matrix12);
                 if (lodInfo == null) lodInfo = MeshLodInfo.single(resource);
                 String meshKey = (lodDescriptor ? "xlmsh:" + meshKey(placedResource) : "xcmsh:" + meshKey(resource));
                 scan.instancesByMesh.computeIfAbsent(meshKey, k -> new ArrayList<>()).add(renderMatrix);
@@ -531,7 +527,7 @@ public class OriginalWorldLoader {
                 resolveMaterials(level);
                 for (int r = 0; r < level.rangeMaterial.length; r++) {
                     Material material = mats.materials.get(level.rangeMaterial[r]);
-                    if (material.blend || (RenderConfig.DEFERRED && level.rangeMaterial[r] == mats.waterMaterialIndex)) meshSet.hasBlend = true;
+                    if (material.blend || level.rangeMaterial[r] == mats.waterMaterialIndex) meshSet.hasBlend = true;
                     else meshSet.hasOpaque = true;
                 }
             }

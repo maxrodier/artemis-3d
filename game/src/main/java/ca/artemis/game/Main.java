@@ -24,6 +24,12 @@ public class Main {
      */
     public static void main(String[] args) throws Exception {
         parseArgs(args);
+        if(Boolean.getBoolean("artemis.forward")) {
+            throw new IllegalArgumentException("artemis.forward was removed; the deferred renderer is the only rendering path");
+        }
+        if("legacy".equals(System.getProperty("artemis.meshBasis"))) {
+            throw new IllegalArgumentException("artemis.meshBasis=legacy was removed; world-baked mesh basis is the only supported basis");
+        }
         if(TreePreview.requested()) {
             // headless numeric validation: build the species, dump counts, exit.
             // (visual isolated preview is a later milestone; use route captures

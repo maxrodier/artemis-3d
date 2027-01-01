@@ -14,7 +14,6 @@ import org.lwjgl.vulkan.VkSubmitInfo;
 
 import ca.artemis.engine.render.Renderer;
 import ca.artemis.engine.render.RenderingEngine;
-import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.vulkan.api.commands.CommandPool;
 import ca.artemis.vulkan.api.commands.PrimaryCommandBuffer;
 import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
@@ -90,29 +89,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
 
     @Override
     protected RenderPass createRenderPass() {
-        VulkanDevice device = context.getDevice();
-        if (RenderConfig.DEFERRED) return createDeferredRenderPass(device);
-
-        return new RenderPass.Builder()
-            .addColorAttachment(new RenderPass.Attachment()
-                .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
-                .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
-                .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
-                .setStoreOp(VK11.VK_ATTACHMENT_STORE_OP_STORE)
-                .setStencilLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
-                .setStencilStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
-                .setInitialLayout(VK11.VK_IMAGE_LAYOUT_UNDEFINED)
-                .setFinalLayout(VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
-            .setDepthAttachment(new RenderPass.Attachment()
-                .setFormat(VK11.VK_FORMAT_D32_SFLOAT)
-                .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
-                .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
-                .setStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
-                .setStencilLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
-                .setStencilStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
-                .setInitialLayout(VK11.VK_IMAGE_LAYOUT_UNDEFINED)
-                .setFinalLayout(VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL))
-            .build(device);
+        return createDeferredRenderPass(context.getDevice());
     }
 
     public static final int GBUFFER_ALBEDO_FORMAT = VK11.VK_FORMAT_R8G8B8A8_SRGB;
@@ -192,11 +169,9 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
             .setFormat(VK11.VK_FORMAT_R16G16B16A16_SFLOAT)
             .setImageUsage(VK11.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT | VK11.VK_IMAGE_USAGE_STORAGE_BIT | VK11.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
             .setDepthFormat(VK11.VK_FORMAT_D32_SFLOAT);
-        if (RenderConfig.DEFERRED) {
-            fbo.addExtraColorAttachment(GBUFFER_ALBEDO_FORMAT)
-               .addExtraColorAttachment(GBUFFER_NORMAL_FORMAT)
-               .addExtraColorAttachment(GBUFFER_BAKED_FORMAT);
-        }
+        fbo.addExtraColorAttachment(GBUFFER_ALBEDO_FORMAT)
+           .addExtraColorAttachment(GBUFFER_NORMAL_FORMAT)
+           .addExtraColorAttachment(GBUFFER_BAKED_FORMAT);
         return fbo.build(device, memoryAllocator);
     }
 
@@ -304,7 +279,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
     }
 
     public void recordCommandBuffer(MemoryStack stack, VulkanFramebuffer framebuffer, int width, int height, int frameIndex) {
-        int clearCount = RenderConfig.DEFERRED ? 5 : 2;
+        int clearCount = 5;
         VkClearValue.Buffer pClearValues = VkClearValue.calloc(clearCount, stack);
         // sky-ish clear color (matches fog)
         pClearValues.get(0).color().float32(0, clearColor[0]);
@@ -336,7 +311,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
         VkDebug.beginLabel(commandBuffer.getCommandBuffer(), stack, "entity-pass", 0.2f, 0.6f, 1.0f);
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), framebuffer.getHandle(), width, height, pClearValues, VK11.VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
 
-        int subpassCount = RenderConfig.DEFERRED ? 3 : 1;
+        int subpassCount = 3;
         for (int sp = 0; sp < subpassCount; sp++) {
             if (sp > 0) VK11.vkCmdNextSubpass(commandBuffer.getCommandBuffer(), VK11.VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
             List<String> executionList = executionLists.get(frameIndex).get(sp);

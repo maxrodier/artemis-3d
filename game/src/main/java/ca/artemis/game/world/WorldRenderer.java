@@ -11,7 +11,6 @@ import org.lwjgl.util.vma.Vma;
 import org.lwjgl.vulkan.VK11;
 import org.lwjgl.vulkan.VkCommandBuffer;
 
-import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.engine.render.RenderingEngine;
 import ca.artemis.engine.render.scene.RecordStats;
 import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
@@ -116,24 +115,22 @@ public class WorldRenderer {
             instanceViews[f] = pps.getFloatBuffer(0, floats);
             instanceAllocations[f] = instanceBuffers[f].getAllocationHandle();
         }
-        if (RenderConfig.DEFERRED) {
-            int frames = RenderingEngine.MAX_FRAMES_IN_FLIGHT;
-            shadowBuffers = new VulkanBuffer[frames][SHADOW_CASCADES];
-            shadowViews = new FloatBuffer[frames][SHADOW_CASCADES];
-            shadowAllocations = new long[frames][SHADOW_CASCADES];
-            shadowSpans = new Span[frames][SHADOW_CASCADES][meshSets.size() * 2];
-            for (int f = 0; f < frames; f++) {
-                for (int c = 0; c < SHADOW_CASCADES; c++) {
-                    shadowBuffers[f][c] = new VulkanBuffer.Builder()
-                        .setLength(SHADOW_CAP * 16).setSize(4)
-                        .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-                        .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
-                        .build(allocator);
-                    Vma.vmaMapMemory(allocator.getHandle(), shadowBuffers[f][c].getAllocationHandle(), pps);
-                    shadowViews[f][c] = pps.getFloatBuffer(0, SHADOW_CAP * 16);
-                    shadowAllocations[f][c] = shadowBuffers[f][c].getAllocationHandle();
-                    for (int i = 0; i < shadowSpans[f][c].length; i++) shadowSpans[f][c][i] = new Span();
-                }
+        int frames = RenderingEngine.MAX_FRAMES_IN_FLIGHT;
+        shadowBuffers = new VulkanBuffer[frames][SHADOW_CASCADES];
+        shadowViews = new FloatBuffer[frames][SHADOW_CASCADES];
+        shadowAllocations = new long[frames][SHADOW_CASCADES];
+        shadowSpans = new Span[frames][SHADOW_CASCADES][meshSets.size() * 2];
+        for (int f = 0; f < frames; f++) {
+            for (int c = 0; c < SHADOW_CASCADES; c++) {
+                shadowBuffers[f][c] = new VulkanBuffer.Builder()
+                    .setLength(SHADOW_CAP * 16).setSize(4)
+                    .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+                    .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
+                    .build(allocator);
+                Vma.vmaMapMemory(allocator.getHandle(), shadowBuffers[f][c].getAllocationHandle(), pps);
+                shadowViews[f][c] = pps.getFloatBuffer(0, SHADOW_CAP * 16);
+                shadowAllocations[f][c] = shadowBuffers[f][c].getAllocationHandle();
+                for (int i = 0; i < shadowSpans[f][c].length; i++) shadowSpans[f][c][i] = new Span();
             }
         }
         MemoryUtil.memFree(pps);
@@ -415,12 +412,6 @@ public class WorldRenderer {
 
     // ---------- drawing ----------
 
-    /** Record all visible world draw calls into a secondary command buffer. */
-    public RecordStats record(MemoryStack stack, SecondaryCommandBuffer cb, ShaderProgram shaderProgram,
-                       DescriptorSet[] frameSets, int frameIndex, float time) {
-        return record(stack, cb, shaderProgram, frameSets, frameIndex, time, 3);
-    }
-
     /** passMask: bit0 = opaque pass, bit1 = blend/forward pass. */
     public RecordStats record(MemoryStack stack, SecondaryCommandBuffer cb, ShaderProgram shaderProgram,
                        DescriptorSet[] frameSets, int frameIndex, float time, int passMask) {
@@ -478,7 +469,7 @@ public class WorldRenderer {
                 boolean spanDrawn = false;
                 for (int r = 0; r < g.rangeFirst.length; r++) {
                     Material material = mats.materials.get(g.rangeMaterial[r]);
-                    boolean forwardRange = material.blend || (RenderConfig.DEFERRED && g.rangeMaterial[r] == mats.waterMaterialIndex);
+                    boolean forwardRange = material.blend || g.rangeMaterial[r] == mats.waterMaterialIndex;
                     if (forwardRange != (blendPass == 1)) continue;
                     GraphicsPipeline wantedPipeline = blendPass == 0 ? pipeline
                         : material.additive && additivePipeline != null ? additivePipeline : blendPipeline;

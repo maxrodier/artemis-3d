@@ -14,7 +14,6 @@ import ca.artemis.vulkan.api.framebuffer.FramebufferObject;
 import ca.artemis.vulkan.api.memory.VulkanSampler;
 import ca.artemis.engine.render.vulkan.mesh.Quad;
 import ca.artemis.engine.render.vulkan.mesh.Vertex.VertexKind;
-import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.engine.render.RenderData;
 import ca.artemis.engine.render.ArtemisRenderingEngine;
 import ca.artemis.engine.render.entity.EntityRenderer;
@@ -115,7 +114,7 @@ public class PostRenderData extends RenderData {
         if (scene == boundScene && bloomA == boundBloomA && bloomB == boundBloomB && bloomC == boundBloomC && bloomD == boundBloomD
             && giA == boundGiA && giB == boundGiB && sceneGI == boundSceneGI && entityData == boundEntityRenderData) return;
 
-        FramebufferObject chainScene = RenderConfig.DEFERRED ? sceneGI : scene;
+        FramebufferObject chainScene = sceneGI;
         for (int i = 0; i < ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT; i++) {
             VulkanSampler sampler = textureSamplers.get(i);
             brightSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(chainScene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
@@ -128,7 +127,7 @@ public class PostRenderData extends RenderData {
             compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomA.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1, DescriptorType.COMBINED_IMAGE_SAMPLER);
             compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomC.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 2, DescriptorType.COMBINED_IMAGE_SAMPLER);
 
-            if (RenderConfig.DEFERRED && entityData != null) {
+            if (entityData != null) {
                 giDownsampleSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
                 updateGiSet(giRawSets.get(i), giB.getImageView(i), giA.getImageView(i), scene, i);
                 updateGiSet(giBlurASets.get(i), giA.getImageView(i), giA.getImageView(i), scene, i);

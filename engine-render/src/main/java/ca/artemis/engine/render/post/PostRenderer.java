@@ -43,7 +43,6 @@ import ca.artemis.engine.render.vulkan.ShaderProgram;
 import ca.artemis.engine.render.RenderData;
 import ca.artemis.engine.render.Renderer;
 import ca.artemis.engine.render.RenderingEngine;
-import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.engine.render.debug.HdrImageWriter;
 
 /**
@@ -353,7 +352,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     }
 
     public boolean isGiActive() {
-        return GI_ENABLED && RenderConfig.DEFERRED;
+        return GI_ENABLED;
     }
 
     public FramebufferObject getRenderSource() {
@@ -406,69 +405,67 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         clearValues.get(0).color().float32(2, 0.0f);
         clearValues.get(0).color().float32(3, 1.0f);
 
-        if (RenderConfig.DEFERRED) {
-            VulkanFramebuffer giFramebufferA = giA.getFramebuffer(frameIndex);
-            VulkanFramebuffer giFramebufferB = giB.getFramebuffer(frameIndex);
-            int giW = giFramebufferA.getWidth();
-            int giH = giFramebufferA.getHeight();
-            boolean giActive = isGiActive();
+        VulkanFramebuffer giFramebufferA = giA.getFramebuffer(frameIndex);
+        VulkanFramebuffer giFramebufferB = giB.getFramebuffer(frameIndex);
+        int giW = giFramebufferA.getWidth();
+        int giH = giFramebufferA.getHeight();
+        boolean giActive = isGiActive();
 
-            if (giActive) {
-                // 1. average the lit scene to half resolution; low-frequency surface radiance
-                // is what the GI gather should see, not per-texel shading noise.
-                commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferB.getHandle(), giW, giH,
-                    clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
-                drawFullscreen(stack, commandBuffer, shaderProgram.getGiSceneDownsamplePipeline(), renderData.getGiDownsampleSet(frameIndex),
-                    0.0f, 0.0f, 0.0f, 0.0f);
-                commandBuffer.endRenderPassCmd();
-                barrier(commandBuffer.getCommandBuffer(), stack,
-                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+        if (giActive) {
+            // 1. average the lit scene to half resolution; low-frequency surface radiance
+            // is what the GI gather should see, not per-texel shading noise.
+            commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferB.getHandle(), giW, giH,
+                clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+            drawFullscreen(stack, commandBuffer, shaderProgram.getGiSceneDownsamplePipeline(), renderData.getGiDownsampleSet(frameIndex),
+                0.0f, 0.0f, 0.0f, 0.0f);
+            commandBuffer.endRenderPassCmd();
+            barrier(commandBuffer.getCommandBuffer(), stack,
+                VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
 
-                // 2. half-resolution screen-space occlusion/bounce estimate
-                commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferA.getHandle(), giW, giH,
-                    clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
-                drawFullscreen(stack, commandBuffer, shaderProgram.getGiPipeline(), renderData.getGiRawSet(frameIndex),
-                    GI_RADIUS, GI_STRENGTH, AO_STRENGTH, 1.0f);
-                commandBuffer.endRenderPassCmd();
-                barrier(commandBuffer.getCommandBuffer(), stack,
-                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+            // 2. half-resolution screen-space occlusion/bounce estimate
+            commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferA.getHandle(), giW, giH,
+                clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+            drawFullscreen(stack, commandBuffer, shaderProgram.getGiPipeline(), renderData.getGiRawSet(frameIndex),
+                GI_RADIUS, GI_STRENGTH, AO_STRENGTH, 1.0f);
+            commandBuffer.endRenderPassCmd();
+            barrier(commandBuffer.getCommandBuffer(), stack,
+                VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
 
-                // 3. horizontal depth/normal-aware GI blur
-                commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferB.getHandle(), giW, giH,
-                    clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
-                drawFullscreen(stack, commandBuffer, shaderProgram.getGiBlurPipeline(), renderData.getGiBlurASet(frameIndex),
-                    1.0f / giW, 0.0f, 0.0f, 0.0f);
-                commandBuffer.endRenderPassCmd();
-                barrier(commandBuffer.getCommandBuffer(), stack,
-                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT,
-                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT);
+            // 3. horizontal depth/normal-aware GI blur
+            commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferB.getHandle(), giW, giH,
+                clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+            drawFullscreen(stack, commandBuffer, shaderProgram.getGiBlurPipeline(), renderData.getGiBlurASet(frameIndex),
+                1.0f / giW, 0.0f, 0.0f, 0.0f);
+            commandBuffer.endRenderPassCmd();
+            barrier(commandBuffer.getCommandBuffer(), stack,
+                VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT,
+                VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT);
 
-                // 4. vertical depth/normal-aware GI blur back into giA
-                commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferA.getHandle(), giW, giH,
-                    clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
-                drawFullscreen(stack, commandBuffer, shaderProgram.getGiBlurPipeline(), renderData.getGiBlurBSet(frameIndex),
-                    0.0f, 1.0f / giH, 0.0f, 0.0f);
-                commandBuffer.endRenderPassCmd();
-                barrier(commandBuffer.getCommandBuffer(), stack,
-                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
-            }
-
-            // 5. full-resolution GI/AO application; with GI disabled this is a pass-through copy
-            VulkanFramebuffer sceneGiFramebuffer = sceneGI.getFramebuffer(frameIndex);
-            commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), sceneGiFramebuffer.getHandle(),
-                sceneGiFramebuffer.getWidth(), sceneGiFramebuffer.getHeight(), clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
-            drawFullscreen(stack, commandBuffer, shaderProgram.getGiApplyPipeline(), renderData.getGiApplySet(frameIndex),
-                DIRECT_AO_SHARE, DIRECT_GI_SHARE, giActive ? 1.0f : 0.0f, GI_DEBUG);
+            // 4. vertical depth/normal-aware GI blur back into giA
+            commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferA.getHandle(), giW, giH,
+                clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+            drawFullscreen(stack, commandBuffer, shaderProgram.getGiBlurPipeline(), renderData.getGiBlurBSet(frameIndex),
+                0.0f, 1.0f / giH, 0.0f, 0.0f);
             commandBuffer.endRenderPassCmd();
             barrier(commandBuffer.getCommandBuffer(), stack,
                 VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                 VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
         }
+
+        // 5. full-resolution GI/AO application; with GI disabled this is a pass-through copy
+        VulkanFramebuffer sceneGiFramebuffer = sceneGI.getFramebuffer(frameIndex);
+        commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), sceneGiFramebuffer.getHandle(),
+            sceneGiFramebuffer.getWidth(), sceneGiFramebuffer.getHeight(), clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+        drawFullscreen(stack, commandBuffer, shaderProgram.getGiApplyPipeline(), renderData.getGiApplySet(frameIndex),
+            DIRECT_AO_SHARE, DIRECT_GI_SHARE, giActive ? 1.0f : 0.0f, GI_DEBUG);
+        commandBuffer.endRenderPassCmd();
+        barrier(commandBuffer.getCommandBuffer(), stack,
+            VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
 
         VulkanFramebuffer bloomFramebufferA = bloomA.getFramebuffer(frameIndex);
         VulkanFramebuffer bloomFramebufferB = bloomB.getFramebuffer(frameIndex);

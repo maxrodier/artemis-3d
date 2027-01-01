@@ -3,10 +3,6 @@ package ca.artemis.engine.render;
 /** Renderer-wide feature configuration shared by the pipeline and scene implementations. */
 public final class RenderConfig {
 
-    /** Deferred path: opaque + alpha-tested -> G-buffer, water + blended -> forward after the lighting resolve.
-     *  Default since 2026-12-23; -Dartemis.forward=true falls back to the legacy forward-only renderer. */
-    public static final boolean DEFERRED = !Boolean.getBoolean("artemis.forward");
-
     /** Explicit render distances (metres). Unset (NaN) = derive from the loaded world size, as before. */
     private static final float FAR = prop("artemis.farPlane"), FOG_NEAR = prop("artemis.fogNear"), FOG_FAR = prop("artemis.fogFar");
 

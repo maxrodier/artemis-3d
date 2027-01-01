@@ -89,16 +89,16 @@ public class EntityRenderData extends RenderData {
     private final List<VulkanBuffer> uniformBuffers = new ArrayList<>(); // one per frame in flight
     private final List<DescriptorSet[]> descriptorSets = new ArrayList<>(); // per frame -> per material
     private final List<SecondaryCommandBuffer> secondaryCommandBuffers = new ArrayList<>(); // one per frame in flight
-    // deferred mode: lighting resolve + forward subpass buffers and the lighting descriptor sets
+    // lighting resolve + forward subpass buffers and the lighting descriptor sets
     private final List<SecondaryCommandBuffer> lightCommandBuffers = new ArrayList<>();
     private final List<SecondaryCommandBuffer> forwardCommandBuffers = new ArrayList<>();
     private final List<DescriptorSet> lightSets = new ArrayList<>();
     private static final int GEOMETRY_WORKERS = Math.max(1, Integer.getInteger("artemis.geometryWorkers", Math.min(4, Runtime.getRuntime().availableProcessors())));
-    private final boolean parallelGeometry = RenderConfig.DEFERRED && GEOMETRY_WORKERS > 1;
+    private final boolean parallelGeometry = GEOMETRY_WORKERS > 1;
     private final List<List<SecondaryCommandBuffer>> geometryChunkCommandBuffers = new ArrayList<>();
     private final List<ExecutorService> geometryWorkerExecutors = new ArrayList<>();
 
-    // sun shadow cascades (deferred mode)
+    // sun shadow cascades
     private long cpuClassify, cpuCascade, cpuRecord, cpuWait;
     private long cpuRecordOpaque, cpuRecordLight, cpuRecordForward;
     private long cpuGeometryWorkerMax, cpuGeometryWorkerSum;
@@ -167,19 +167,14 @@ public class EntityRenderData extends RenderData {
         atmosphere = new AtmosphereLuts(context); // always: every material set binds its state buffer / sky-view (shaders use them statically)
         atmosphere.updateUniforms(0, atmosphereUbo());
         atmosphere.buildStaticLuts();
-        if (RenderConfig.DEFERRED) {
-            shadowMap = new ShadowMap(context.getDevice(), context.getMemoryAllocator(), entityRenderer.getShaderProgram().getDescriptorSetLayouts()[0]);
-        }
+        shadowMap = new ShadowMap(context.getDevice(), context.getMemoryAllocator(), entityRenderer.getShaderProgram().getDescriptorSetLayouts()[0]);
         localLights = new LocalLights(context.getMemoryAllocator(), ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT, world.getLocalLightData());
         createDescriptorSets(context);
         allocateSecondaryCommandBuffers();
-        if (RenderConfig.DEFERRED) {
-            EntityRenderer er = entityRenderer;
-            er.setPreMainPass(this::recordPreMain);
-            skyBox = new SkyBox(context.getDevice(), world);
-            if (skyBox.available) environment.setSky(skyBox.lightAzimuth, skyBox.horizon, skyBox.exposure);
-            createLightDescriptorSets(context);
-        }
+        entityRenderer.setPreMainPass(this::recordPreMain);
+        skyBox = new SkyBox(context.getDevice(), world);
+        if (skyBox.available) environment.setSky(skyBox.lightAzimuth, skyBox.horizon, skyBox.exposure);
+        createLightDescriptorSets(context);
     }
 
     public FlyCamera getCamera() {
@@ -247,8 +242,8 @@ public class EntityRenderData extends RenderData {
                 set.updateDescriptorBuffer(atmosphere.getStateBuffer(f), AtmosphereLuts.STATE_BYTES, 0, 5, DescriptorType.UNIFORM_BUFFER);
                 set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(atmosphere.getSkyViewView(f), atmosphere.getSkyViewSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 6, DescriptorType.COMBINED_IMAGE_SAMPLER);
                 for (int c = 0; c < ShadowMap.CASCADES; c++) {
-                    VulkanImageView shadowView = shadowMap != null ? shadowMap.getDepthView(c) : atmosphere.getSkyViewView(f);
-                    int shadowLayout = shadowMap != null ? VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    VulkanImageView shadowView = shadowMap.getDepthView(c);
+                    int shadowLayout = VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
                     set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(shadowView, world.getSampler(), shadowLayout), 7 + c, DescriptorType.COMBINED_IMAGE_SAMPLER);
                 }
                 set.updateDescriptorBuffer(localLights.getBuffer(f), localLights.getBytes(), 0, 10, DescriptorType.STORAGE_BUFFER);
@@ -420,10 +415,8 @@ public class EntityRenderData extends RenderData {
     }
 
     private void allocateSecondaryCommandBuffers() {
-        if (RenderConfig.DEFERRED) {
-            lightCommandBuffers.addAll(entityRenderer.allocateSecondaryCommandBuffers(context.getDevice(), "G3WorldLight"));
-            forwardCommandBuffers.addAll(entityRenderer.allocateSecondaryCommandBuffers(context.getDevice(), "G3WorldForward"));
-        }
+        lightCommandBuffers.addAll(entityRenderer.allocateSecondaryCommandBuffers(context.getDevice(), "G3WorldLight"));
+        forwardCommandBuffers.addAll(entityRenderer.allocateSecondaryCommandBuffers(context.getDevice(), "G3WorldForward"));
         if (parallelGeometry) {
             for (int w = 0; w < GEOMETRY_WORKERS; w++) {
                 final int worker = w;
@@ -490,15 +483,13 @@ public class EntityRenderData extends RenderData {
         data.put(ENV_OFFSET + 31, environment.daylight); data.put(ENV_OFFSET + 35, AMBIENT_SCALE);
         data.put(ENV_OFFSET + 36, SUN_RADIUS); data.put(ENV_OFFSET + 37, SKY_EXPOSURE);
         data.put(ENV_OFFSET + 38, SKY_FOG_DIR ? 1f : 0f); data.put(ENV_OFFSET + 39, FOG_START);
-        if (RenderConfig.DEFERRED) {
-            for (int c = 0; c < ShadowMap.CASCADES; c++) {
-                for (int i = 0; i < 16; i++) data.put(SHADOW_OFFSET + c * 16 + i, cascadeVP[c][i]);
-            }
-            data.put(SHADOW_OFFSET + 48, CASCADE_FAR[0]); data.put(SHADOW_OFFSET + 49, CASCADE_FAR[1]);
-            data.put(SHADOW_OFFSET + 50, CASCADE_FAR[2]); data.put(SHADOW_OFFSET + 51, Boolean.getBoolean("artemis.noShadows") ? 0f : 1f);
-            data.put(SHADOW_OFFSET + 52, cascadeTexel[0]); data.put(SHADOW_OFFSET + 53, cascadeTexel[1]);
-            data.put(SHADOW_OFFSET + 54, cascadeTexel[2]); data.put(SHADOW_OFFSET + 55, 0f);
+        for (int c = 0; c < ShadowMap.CASCADES; c++) {
+            for (int i = 0; i < 16; i++) data.put(SHADOW_OFFSET + c * 16 + i, cascadeVP[c][i]);
         }
+        data.put(SHADOW_OFFSET + 48, CASCADE_FAR[0]); data.put(SHADOW_OFFSET + 49, CASCADE_FAR[1]);
+        data.put(SHADOW_OFFSET + 50, CASCADE_FAR[2]); data.put(SHADOW_OFFSET + 51, Boolean.getBoolean("artemis.noShadows") ? 0f : 1f);
+        data.put(SHADOW_OFFSET + 52, cascadeTexel[0]); data.put(SHADOW_OFFSET + 53, cascadeTexel[1]);
+        data.put(SHADOW_OFFSET + 54, cascadeTexel[2]); data.put(SHADOW_OFFSET + 55, 0f);
         Vma.vmaUnmapMemory(context.getMemoryAllocator().getHandle(), ubo.getAllocationHandle());
     }
 
@@ -593,7 +584,7 @@ public class EntityRenderData extends RenderData {
                 entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(getFrameIndex()), 0);
             if (profiler != null) profiler.cmdWriteTimestamp(cb.getCommandBuffer(), getFrameIndex(), 8, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
             geometry = world.record(stack, cb, shaderProgram, descriptorSets.get(getFrameIndex()), getFrameIndex(), time,
-                RenderConfig.DEFERRED ? 1 : 3);
+                1);
             if (profiler != null) profiler.cmdWriteTimestamp(cb.getCommandBuffer(), getFrameIndex(), 9, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
             cb.endRecording();
         }
@@ -601,45 +592,40 @@ public class EntityRenderData extends RenderData {
         cpuRecordOpaque += t1 - t0;
         opaqueStats.add(geometry);
 
-        if (RenderConfig.DEFERRED) {
-            SecondaryCommandBuffer lcb = lightCommandBuffers.get(getFrameIndex());
-            lcb.reset();
-            lcb.beginRecording(stack, VK11.VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
-                entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(getFrameIndex()), 1);
-            if (profiler != null) profiler.cmdWriteTimestamp(lcb.getCommandBuffer(), getFrameIndex(), 10, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-            lcb.bindPipelineCmd(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, shaderProgram.getLightPipeline());
-            lcb.bindDescriptorSetsCmd(stack, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS,
-                shaderProgram.getLightPipeline().getPipelineLayout(), lightSets.get(getFrameIndex()));
-            VK11.vkCmdDraw(lcb.getCommandBuffer(), 3, 1, 0, 0);
-            if (profiler != null) profiler.cmdWriteTimestamp(lcb.getCommandBuffer(), getFrameIndex(), 11, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-            lcb.endRecording();
-            long t2 = System.nanoTime();
+        SecondaryCommandBuffer lcb = lightCommandBuffers.get(getFrameIndex());
+        lcb.reset();
+        lcb.beginRecording(stack, VK11.VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
+            entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(getFrameIndex()), 1);
+        if (profiler != null) profiler.cmdWriteTimestamp(lcb.getCommandBuffer(), getFrameIndex(), 10, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        lcb.bindPipelineCmd(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, shaderProgram.getLightPipeline());
+        lcb.bindDescriptorSetsCmd(stack, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS,
+            shaderProgram.getLightPipeline().getPipelineLayout(), lightSets.get(getFrameIndex()));
+        VK11.vkCmdDraw(lcb.getCommandBuffer(), 3, 1, 0, 0);
+        if (profiler != null) profiler.cmdWriteTimestamp(lcb.getCommandBuffer(), getFrameIndex(), 11, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        lcb.endRecording();
+        long t2 = System.nanoTime();
 
-            SecondaryCommandBuffer fcb = forwardCommandBuffers.get(getFrameIndex());
-            fcb.reset();
-            fcb.beginRecording(stack, VK11.VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
-                entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(getFrameIndex()), 2);
-            if (profiler != null) profiler.cmdWriteTimestamp(fcb.getCommandBuffer(), getFrameIndex(), 12, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-            RecordStats forward = world.record(stack, fcb, shaderProgram, descriptorSets.get(getFrameIndex()), getFrameIndex(), time, 2);
-            recordPrecipitation(stack, fcb, shaderProgram);
-            if (profiler != null) profiler.cmdWriteTimestamp(fcb.getCommandBuffer(), getFrameIndex(), 13, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-            fcb.endRecording();
-            long t3 = System.nanoTime();
-            cpuRecordLight += t2 - t1;
-            cpuRecordForward += t3 - t2;
-            forwardStats.add(forward);
+        SecondaryCommandBuffer fcb = forwardCommandBuffers.get(getFrameIndex());
+        fcb.reset();
+        fcb.beginRecording(stack, VK11.VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
+            entityRenderer.getRenderPass(), entityRenderer.getFramebufferObject().getFramebuffer(getFrameIndex()), 2);
+        if (profiler != null) profiler.cmdWriteTimestamp(fcb.getCommandBuffer(), getFrameIndex(), 12, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        RecordStats forward = world.record(stack, fcb, shaderProgram, descriptorSets.get(getFrameIndex()), getFrameIndex(), time, 2);
+        recordPrecipitation(stack, fcb, shaderProgram);
+        if (profiler != null) profiler.cmdWriteTimestamp(fcb.getCommandBuffer(), getFrameIndex(), 13, VK11.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        fcb.endRecording();
+        long t3 = System.nanoTime();
+        cpuRecordLight += t2 - t1;
+        cpuRecordForward += t3 - t2;
+        forwardStats.add(forward);
 
-            if (parallelGeometry) {
-                for (int w = 0; w < GEOMETRY_WORKERS; w++) entityRenderer.addToExecutionList("G3WorldChunk" + w, getFrameIndex(), 0);
-            } else {
-                entityRenderer.addToExecutionList("G3World", getFrameIndex(), 0);
-            }
-            entityRenderer.addToExecutionList("G3WorldLight", getFrameIndex(), 1);
-            entityRenderer.addToExecutionList("G3WorldForward", getFrameIndex(), 2);
-            return;
+        if (parallelGeometry) {
+            for (int w = 0; w < GEOMETRY_WORKERS; w++) entityRenderer.addToExecutionList("G3WorldChunk" + w, getFrameIndex(), 0);
+        } else {
+            entityRenderer.addToExecutionList("G3World", getFrameIndex(), 0);
         }
-
-        entityRenderer.addToExecutionList("G3World", getFrameIndex());
+        entityRenderer.addToExecutionList("G3WorldLight", getFrameIndex(), 1);
+        entityRenderer.addToExecutionList("G3WorldForward", getFrameIndex(), 2);
     }
 
     @Override
@@ -662,7 +648,7 @@ public class EntityRenderData extends RenderData {
                 camera.posZ = (float) tz + followHeight - fz * followDistance;
             }
         }
-        if (RenderConfig.DEFERRED) refreshLightTargets(context);
+        refreshLightTargets(context);
         float[] eye = camera.eye();
         weather.update(1f / 60f, eye[0], eye[1], eye[2], keyboard);
         environment.overcast = weather.getOvercast();
@@ -686,10 +672,8 @@ public class EntityRenderData extends RenderData {
             camPos[0], camPos[1], camPos[2], getFrameIndex());
 
         long t1 = System.nanoTime();
-        if (RenderConfig.DEFERRED) {
-            updateCascades(view, aspect, camPos);
-            localLights.update(getFrameIndex(), camPos[0], camPos[1], camPos[2]);
-        }
+        updateCascades(view, aspect, camPos);
+        localLights.update(getFrameIndex(), camPos[0], camPos[1], camPos[2]);
         long t2 = System.nanoTime();
         updateUniformBuffer(stack, context, view, proj);
         recordSecondaryCommandBuffer(stack, context);
