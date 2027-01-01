@@ -66,6 +66,8 @@ Do not hard-code personal paths. Route new original-data paths through the same 
 - Static point lights are decoded directly from `.node` property sets. Keep that path independent of cooked files.
 - `.xlmsh` files are LOD descriptors, not meshes. Preserve their ordered resource list, `LoDScale`, and aggregate bounding box when changing mesh loading.
 - Original blend mode 7 is additive brighten; mode 8 is occlusion-only/invisible in world rendering. Do not route either through conventional alpha blending.
+- The deferred HDR color alpha channel is not presentation opacity: sky is 0 and geometry carries the lighting resolve's ambient-light share for the GI composite. Preserve that meaning when changing `light.frag`, forward blending, or post passes.
+- The normal attachment alpha channel classifies thin translucent alpha-tested foliage/cards for screen-space GI. Do not reuse it for unrelated data without updating the GI shaders.
 - `tools/oracle_capture.sh` and `tools/compare_captures.py` are committed local validation tools. They must remain asset-free: never commit oracle/reference screenshots or copied game frames.
 - The old cooked-animation/hero/collision gameplay path is removed. Pure synthetic physics tests remain and should still pass.
 

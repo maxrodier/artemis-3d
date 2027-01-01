@@ -159,11 +159,11 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
                 .setFormat(VK11.VK_FORMAT_D32_SFLOAT)
                 .setSamples(VK11.VK_SAMPLE_COUNT_1_BIT)
                 .setLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_CLEAR)
-                .setStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                .setStoreOp(VK11.VK_ATTACHMENT_STORE_OP_STORE)
                 .setStencilLoadOp(VK11.VK_ATTACHMENT_LOAD_OP_DONT_CARE)
                 .setStencilStoreOp(VK11.VK_ATTACHMENT_STORE_OP_DONT_CARE)
                 .setInitialLayout(VK11.VK_IMAGE_LAYOUT_UNDEFINED)
-                .setFinalLayout(VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL))
+                .setFinalLayout(VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
             .addSubpass(new RenderPass.Subpass(new int[]{1, 2, 3}, new int[]{}, RenderPass.Subpass.DepthMode.READ_WRITE))
             .addSubpass(new RenderPass.Subpass(new int[]{0}, new int[]{1, 2, 3, 4}, RenderPass.Subpass.DepthMode.NONE))
             .addSubpass(new RenderPass.Subpass(new int[]{0}, new int[]{}, RenderPass.Subpass.DepthMode.READ_ONLY))
@@ -310,7 +310,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
         pClearValues.get(0).color().float32(0, clearColor[0]);
         pClearValues.get(0).color().float32(1, clearColor[1]);
         pClearValues.get(0).color().float32(2, clearColor[2]);
-        pClearValues.get(0).color().float32(3, 1.0f);
+        pClearValues.get(0).color().float32(3, 0.0f);
         pClearValues.get(clearCount - 1).depthStencil().depth(1.0f);
         
         PrimaryCommandBuffer commandBuffer = commandBuffers.get(frameIndex);

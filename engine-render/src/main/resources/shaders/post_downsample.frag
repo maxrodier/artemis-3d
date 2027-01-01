@@ -14,10 +14,10 @@ layout(location = 0) out vec4 outColour;
 
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(inputTex, 0));
-    vec3 sum =
-        texture(inputTex, fragTexCoord + texel * vec2(-0.5, -0.5)).rgb +
-        texture(inputTex, fragTexCoord + texel * vec2( 0.5, -0.5)).rgb +
-        texture(inputTex, fragTexCoord + texel * vec2(-0.5,  0.5)).rgb +
-        texture(inputTex, fragTexCoord + texel * vec2( 0.5,  0.5)).rgb;
-    outColour = vec4(sum * 0.25, 1.0);
+    vec4 sum =
+        texture(inputTex, fragTexCoord + texel * vec2(-0.5, -0.5)) +
+        texture(inputTex, fragTexCoord + texel * vec2( 0.5, -0.5)) +
+        texture(inputTex, fragTexCoord + texel * vec2(-0.5,  0.5)) +
+        texture(inputTex, fragTexCoord + texel * vec2( 0.5,  0.5));
+    outColour = sum * 0.25;
 }

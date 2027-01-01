@@ -43,11 +43,12 @@ import ca.artemis.engine.render.vulkan.ShaderProgram;
 import ca.artemis.engine.render.RenderData;
 import ca.artemis.engine.render.Renderer;
 import ca.artemis.engine.render.RenderingEngine;
+import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.engine.render.debug.HdrImageWriter;
 
 /**
- * HDR post chain replacing the old pass-through UI stage:
- * bright/downsample -> separable half-resolution blur -> full-resolution
+ * HDR post chain replacing the old pass-through UI stage: optional deferred
+ * screen-space GI/AO, then bright/downsample bloom and full-resolution
  * exposure/bloom/ACES/grading composite. The composite output is what the
  * swapchain pass copies to the screen.
  */
@@ -59,6 +60,13 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private static final float BLOOM_RADIUS = floatProperty("artemis.bloomRadius", 1.0f);
     private static final float SATURATION = floatProperty("artemis.saturation", 1.05f);
     private static final boolean POST_ENABLED = Boolean.parseBoolean(System.getProperty("artemis.post", "true"));
+    private static final boolean GI_ENABLED = Boolean.parseBoolean(System.getProperty("artemis.gi", "true"));
+    private static final float GI_RADIUS = floatProperty("artemis.giRadius", 2.5f);
+    private static final float GI_STRENGTH = floatProperty("artemis.giStrength", 8.0f);
+    private static final float AO_STRENGTH = floatProperty("artemis.aoStrength", 1.0f);
+    private static final float DIRECT_AO_SHARE = floatProperty("artemis.directAoShare", 0.15f);
+    private static final float DIRECT_GI_SHARE = floatProperty("artemis.directGiShare", 0.45f);
+    private static final float GI_DEBUG = floatProperty("artemis.giDebug", 0.0f);
 
     private final Renderer<? extends RenderData, ? extends FramebufferObject, ? extends ShaderProgram> renderSource;
     private final List<CommandPool> commandPools = new ArrayList<>();
@@ -67,6 +75,9 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private FramebufferObject bloomB;
     private FramebufferObject bloomC;
     private FramebufferObject bloomD;
+    private FramebufferObject giA;
+    private FramebufferObject giB;
+    private FramebufferObject sceneGI;
     private final VulkanBuffer[] captureReadbackBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
     private final FramebufferCapture[] framebufferCaptures = new FramebufferCapture[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
 
@@ -77,6 +88,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         createCommandPools(context.getDevice(), context.getPhysicalDevice());
         createCommandBuffers(context.getDevice());
         createBloomTargets(context.getDevice(), context.getMemoryAllocator());
+        createGiTargets(context.getDevice(), context.getMemoryAllocator());
     }
 
     private static float floatProperty(String name, float fallback) {
@@ -90,6 +102,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         completeAllFramebufferCaptures();
         destroyCaptureReadbackBuffers();
         destroyBloomTargets(device, allocator);
+        destroyGiTargets(device, allocator);
         for (PrimaryCommandBuffer buffer : commandBuffers) buffer.close();
         for (CommandPool pool : commandPools) pool.close();
         super.close();
@@ -100,8 +113,10 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         completeAllFramebufferCaptures();
         destroyCaptureReadbackBuffers();
         destroyBloomTargets(context.getDevice(), context.getMemoryAllocator());
+        destroyGiTargets(context.getDevice(), context.getMemoryAllocator());
         super.regenerate();
         createBloomTargets(context.getDevice(), context.getMemoryAllocator());
+        createGiTargets(context.getDevice(), context.getMemoryAllocator());
     }
 
     @Override
@@ -160,6 +175,26 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         bloomB = createBloomTarget(device, allocator, width, height);
         bloomC = createBloomTarget(device, allocator, Math.max(1, width / 2), Math.max(1, height / 2));
         bloomD = createBloomTarget(device, allocator, Math.max(1, width / 2), Math.max(1, height / 2));
+    }
+
+    private void createGiTargets(VulkanDevice device, VulkanMemoryAllocator allocator) {
+        SurfaceSupportDetails surface = context.getSurfaceSupportDetails();
+        int fullW = Math.max(1, surface.getSurfaceExtent().width());
+        int fullH = Math.max(1, surface.getSurfaceExtent().height());
+        int halfW = Math.max(1, fullW / 2);
+        int halfH = Math.max(1, fullH / 2);
+        giA = createBloomTarget(device, allocator, halfW, halfH);
+        giB = createBloomTarget(device, allocator, halfW, halfH);
+        sceneGI = createBloomTarget(device, allocator, fullW, fullH);
+    }
+
+    private void destroyGiTargets(VulkanDevice device, VulkanMemoryAllocator allocator) {
+        if (giA != null) giA.close();
+        if (giB != null) giB.close();
+        if (sceneGI != null) sceneGI.close();
+        giA = null;
+        giB = null;
+        sceneGI = null;
     }
 
     private FramebufferObject createBloomTarget(VulkanDevice device, VulkanMemoryAllocator allocator, int width, int height) {
@@ -303,6 +338,22 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         return bloomD;
     }
 
+    public FramebufferObject getGiTargetA() {
+        return giA;
+    }
+
+    public FramebufferObject getGiTargetB() {
+        return giB;
+    }
+
+    public FramebufferObject getGiSceneTarget() {
+        return sceneGI;
+    }
+
+    public boolean isGiActive() {
+        return GI_ENABLED && RenderConfig.DEFERRED;
+    }
+
     public FramebufferObject getRenderSource() {
         return renderSource.getFramebufferObject();
     }
@@ -353,12 +404,76 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         clearValues.get(0).color().float32(2, 0.0f);
         clearValues.get(0).color().float32(3, 1.0f);
 
+        if (RenderConfig.DEFERRED) {
+            VulkanFramebuffer giFramebufferA = giA.getFramebuffer(frameIndex);
+            VulkanFramebuffer giFramebufferB = giB.getFramebuffer(frameIndex);
+            int giW = giFramebufferA.getWidth();
+            int giH = giFramebufferA.getHeight();
+            boolean giActive = isGiActive();
+
+            if (giActive) {
+                // 1. average the lit scene to half resolution; low-frequency surface radiance
+                // is what the GI gather should see, not per-texel shading noise.
+                commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferB.getHandle(), giW, giH,
+                    clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+                drawFullscreen(stack, commandBuffer, shaderProgram.getGiSceneDownsamplePipeline(), renderData.getGiDownsampleSet(frameIndex),
+                    0.0f, 0.0f, 0.0f, 0.0f);
+                commandBuffer.endRenderPassCmd();
+                barrier(commandBuffer.getCommandBuffer(), stack,
+                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+
+                // 2. half-resolution screen-space occlusion/bounce estimate
+                commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferA.getHandle(), giW, giH,
+                    clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+                drawFullscreen(stack, commandBuffer, shaderProgram.getGiPipeline(), renderData.getGiRawSet(frameIndex),
+                    GI_RADIUS, GI_STRENGTH, AO_STRENGTH, 1.0f);
+                commandBuffer.endRenderPassCmd();
+                barrier(commandBuffer.getCommandBuffer(), stack,
+                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+
+                // 3. horizontal depth/normal-aware GI blur
+                commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferB.getHandle(), giW, giH,
+                    clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+                drawFullscreen(stack, commandBuffer, shaderProgram.getGiBlurPipeline(), renderData.getGiBlurASet(frameIndex),
+                    1.0f / giW, 0.0f, 0.0f, 0.0f);
+                commandBuffer.endRenderPassCmd();
+                barrier(commandBuffer.getCommandBuffer(), stack,
+                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT,
+                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT);
+
+                // 4. vertical depth/normal-aware GI blur back into giA
+                commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), giFramebufferA.getHandle(), giW, giH,
+                    clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+                drawFullscreen(stack, commandBuffer, shaderProgram.getGiBlurPipeline(), renderData.getGiBlurBSet(frameIndex),
+                    0.0f, 1.0f / giH, 0.0f, 0.0f);
+                commandBuffer.endRenderPassCmd();
+                barrier(commandBuffer.getCommandBuffer(), stack,
+                    VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+            }
+
+            // 5. full-resolution GI/AO application; with GI disabled this is a pass-through copy
+            VulkanFramebuffer sceneGiFramebuffer = sceneGI.getFramebuffer(frameIndex);
+            commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), sceneGiFramebuffer.getHandle(),
+                sceneGiFramebuffer.getWidth(), sceneGiFramebuffer.getHeight(), clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
+            drawFullscreen(stack, commandBuffer, shaderProgram.getGiApplyPipeline(), renderData.getGiApplySet(frameIndex),
+                DIRECT_AO_SHARE, DIRECT_GI_SHARE, giActive ? 1.0f : 0.0f, GI_DEBUG);
+            commandBuffer.endRenderPassCmd();
+            barrier(commandBuffer.getCommandBuffer(), stack,
+                VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+        }
+
         VulkanFramebuffer bloomFramebufferA = bloomA.getFramebuffer(frameIndex);
         VulkanFramebuffer bloomFramebufferB = bloomB.getFramebuffer(frameIndex);
         int bloomW = bloomFramebufferA.getWidth();
         int bloomH = bloomFramebufferA.getHeight();
 
-        // 1. bright pass + 2x downsample into bloomA
+        // 6. bright pass + 2x downsample into bloomA
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferA.getHandle(), bloomW, bloomH,
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
         drawFullscreen(stack, commandBuffer, shaderProgram.getBrightPipeline(), renderData.getBrightSet(frameIndex),
@@ -368,7 +483,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
 
-        // 2. horizontal blur bloomA -> bloomB
+        // 7. horizontal blur bloomA -> bloomB
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferB.getHandle(), bloomW, bloomH,
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
         drawFullscreen(stack, commandBuffer, shaderProgram.getBlurPipeline(), renderData.getBlurASet(frameIndex),
@@ -380,7 +495,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT,
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT);
 
-        // 3. vertical blur bloomB -> bloomA (final bloom texture)
+        // 8. vertical blur bloomB -> bloomA (final bloom texture)
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferA.getHandle(), bloomW, bloomH,
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
         drawFullscreen(stack, commandBuffer, shaderProgram.getBlurPipeline(), renderData.getBlurBSet(frameIndex),
@@ -395,7 +510,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         int bloomW2 = bloomFramebufferC.getWidth();
         int bloomH2 = bloomFramebufferC.getHeight();
 
-        // 4. downsample half-res bloom into quarter-res bloomC
+        // 9. downsample half-res bloom into quarter-res bloomC
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferC.getHandle(), bloomW2, bloomH2,
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
         drawFullscreen(stack, commandBuffer, shaderProgram.getDownsamplePipeline(), renderData.getDownsampleSet(frameIndex),
@@ -405,7 +520,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
 
-        // 5. horizontal blur bloomC -> bloomD
+        // 10. horizontal blur bloomC -> bloomD
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferD.getHandle(), bloomW2, bloomH2,
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
         drawFullscreen(stack, commandBuffer, shaderProgram.getBlurPipeline(), renderData.getBlurCSet(frameIndex),
@@ -417,7 +532,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT,
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK11.VK_ACCESS_SHADER_READ_BIT);
 
-        // 6. vertical blur bloomD -> bloomC (wide bloom texture)
+        // 11. vertical blur bloomD -> bloomC (wide bloom texture)
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), bloomFramebufferC.getHandle(), bloomW2, bloomH2,
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
         drawFullscreen(stack, commandBuffer, shaderProgram.getBlurPipeline(), renderData.getBlurDSet(frameIndex),
@@ -427,7 +542,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
 
-        // 7. full-resolution composite: scene + narrow/wide bloom, exposure, ACES and simple grading
+        // 12. full-resolution composite: scene + narrow/wide bloom, exposure, ACES and simple grading
         VulkanFramebuffer output = framebufferObject.getFramebuffer(frameIndex);
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), output.getHandle(), output.getWidth(), output.getHeight(),
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);

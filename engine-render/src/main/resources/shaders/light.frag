@@ -368,7 +368,7 @@ void main() {
             vec4 cl = cumulusClouds(viewDir);
             skyCol = (skyCol + sunDiskRadiance(viewDir) + nightSkyLayer(viewDir)) * cl.a + cl.rgb;
         }
-        outColor = vec4(skyCol, 1.0);
+        outColor = vec4(skyCol, 0.0);
         return;
     }
 
@@ -460,20 +460,27 @@ void main() {
     // baked = lerp(.65, 1, shade); diffuse light = ambient*baked + sun*ndl*visibility.
     float shade = clamp(vColor.r, 0.0, 1.0);
     float baked = mix(0.65, 1.0, shade);
-    vec3 col = base * (amb * baked + zoneSun * ndl * sunShadow(vWorldPos, n) + localLightDiffuse(vWorldPos, n));
+    vec3 ambientContribution = base * amb * baked;
+    vec3 col = base * (zoneSun * ndl * sunShadow(vWorldPos, n) + localLightDiffuse(vWorldPos, n)) + ambientContribution;
 
-    // wet sheen: Fresnel sky reflection on rain-wet surfaces
+    // wet sheen: Fresnel sky reflection on rain-wet surfaces. It is sky-light reflection,
+    // so it belongs to the ambient share used by the GI/AO composite.
+    vec3 ambientReflection = vec3(0.0);
     if (wet > 0.01) {
         vec3 V = normalize(ubo.camPos.xyz - vWorldPos);
         float fres = min(0.04 + 0.96 * pow(1.0 - max(dot(n, V), 0.0), 5.0), 0.3);
         vec3 refl = min(skyRadiance(reflect(-V, n)), vec3(3.0));
-        col += refl * fres * wet * (1.0 - snowAmt) * (0.15 + 0.35 * upFace);
+        ambientReflection = refl * fres * wet * (1.0 - snowAmt) * (0.15 + 0.35 * upFace);
+        col += ambientReflection;
     }
 
     float dist = length(vWorldPos - ubo.camPos.xyz);
     float f = clamp((dist - fogStart) / max(fogEnd - fogStart, 1.0), 0.0, 1.0);
-    float fogAmount = f * f * 0.6 + f * 0.4;
-    if (adanosFogOn()) fogAmount = mix(adanosFogAmount(vWorldPos), fogAmount, fogW > 0.001 ? zw : 0.0);
-    col = mix(col, fogCol, clamp(fogAmount, 0.0, 1.0));
-    outColor = vec4(col, 1.0);
+    float fogAmount = clamp(f * f * 0.6 + f * 0.4, 0.0, 1.0);
+    if (adanosFogOn()) fogAmount = clamp(mix(adanosFogAmount(vWorldPos), fogAmount, fogW > 0.001 ? zw : 0.0), 0.0, 1.0);
+    vec3 ambientAfterFog = (ambientContribution + ambientReflection) * (1.0 - fogAmount);
+    col = mix(col, fogCol, fogAmount);
+    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+    float ambientShare = clamp(dot(ambientAfterFog, luma) / max(dot(col, luma), 1e-4), 0.0, 1.0);
+    outColor = vec4(col, ambientShare);
 }

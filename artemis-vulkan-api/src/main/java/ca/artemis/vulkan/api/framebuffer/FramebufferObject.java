@@ -398,7 +398,7 @@ public class FramebufferObject extends NativeResource {
                         .setExtentWidth(width)
                         .setExtentHeight(height)
                         .setFormat(depthFormat)
-                        .setUsage(VK11.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
+                        .setUsage(VK11.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK11.VK_IMAGE_USAGE_SAMPLED_BIT)
                         .setMemoryIntent(MemoryIntent.DEVICE_LOCAL)
                         .build(memoryAllocator);
                     createdCount++;

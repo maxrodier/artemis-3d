@@ -14,3 +14,6 @@ hs_err_pid*.log
 game/src/main/resources/icons/
 game/src/main/resources/models/
 game/src/main/resources/textures/
+
+# LWJGL native cache created when running from the repository root
+.lwjgl/

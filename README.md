@@ -133,7 +133,7 @@ tools/oracle_capture.sh /path/to/camera-route.txt /tmp/artemis-route 1440 900
 python3 tools/compare_captures.py reference.png /tmp/artemis-route/route-0.png /tmp/comparison
 ```
 
-Do not commit reference captures or proprietary frame content. These comparisons are local validation artifacts only. The screenshots remain approximations: global illumination, original cloud weather placement, water reflection/refraction, normal/specular shading, and exact post-processing are not yet oracle-exact.
+Do not commit reference captures or proprietary frame content. These comparisons are local validation artifacts only. The screenshots remain approximations: the screen-space GI is a first-pass approximation without temporal accumulation or sky shelter, while original cloud weather placement, water reflection/refraction, normal/specular shading, and exact post-processing are not yet oracle-exact.
 
 ## HTTP debug control plane
 
@@ -215,7 +215,9 @@ curl -X POST \
 - Original blend modes are explicit: masked foliage uses alpha tests, conventional translucent materials use a depth-read-only forward pipeline, blend mode 7 uses additive brighten blending, and blend mode 8 is treated as occlusion-only/invisible geometry.
 - Water uses original static/flowing bump textures, scrolling world-planar UVs, fresnel, sun glints, authored diffuse/specular constants, and view-dependent opacity. True original reflection/refraction render targets, depth absorption, foam, and flow-direction control are not implemented yet.
 - Runtime shader compilation uses shaderc through `artemis-vulkan-api`; quoted GLSL `#include` directives are resolved recursively from classpath shader resources.
-- The entity pass is a multi-subpass deferred pipeline with geometry, lighting, forward, cascaded shadows, atmosphere LUTs, and local lights.
+- The entity pass is a multi-subpass deferred pipeline with geometry, lighting, forward, cascaded shadows, atmosphere LUTs, and local lights. Its lighting resolve stores an ambient/direct light share in HDR alpha for the GI composite.
+- The deferred post chain includes a first-pass half-resolution screen-space GI/AO stage: the lit scene is box-filtered to half resolution, neighboring visible surfaces are gathered against the receiving tangent plane, RGB bounce and occlusion are edge-aware filtered separately, then upsampled and applied before bloom/tonemapping. Alpha-tested foliage/cards are marked as thin translucent occluders in the normal attachment so their bounce uses wrap/transmission instead of treating every leaf card as a solid wall.
+- GI tuning is intentionally explicit: `-Dartemis.gi=true`, `artemis.giRadius=2.5`, `artemis.giStrength=8.0`, `artemis.aoStrength=1.0`, `artemis.directGiShare=0.45`, `artemis.directAoShare=0.15`, and `artemis.giDebug=0..4`. The atmosphere ground-albedo stand-in was lowered to `artemis.groundAlbedo=0.3` now that explicit surface bounce exists. Missing versus Adanos remain temporal reprojection/accumulation, sky shelter/cave reach, light-probe shares, capsule visibility, and the exact composite share model.
 - Parallel secondary geometry recording uses one pinned single-thread executor per worker because command pools are thread-confined.
 - The post chain produces an `R16G16B16A16_SFLOAT` composited image. Debug framebuffer captures copy that image into per-frame readback buffers and complete only after the corresponding post-chain fence is observed.
 - Window/swapchain regeneration is supported; validation smoke tests should produce no `[vulkan ...]` validation lines.

@@ -56,7 +56,7 @@ public class EntityRenderData extends RenderData {
     private final Environment environment = new Environment();
     private static final String SKY_PROP = System.getProperty("artemis.sky", "atmosphere");
     private static final int SKY_MODE = "panorama".equals(SKY_PROP) ? 1 : "off".equals(SKY_PROP) ? 0 : "procedural".equals(SKY_PROP) ? 2 : 3;
-    private static final float GROUND_ALBEDO = Float.parseFloat(System.getProperty("artemis.groundAlbedo", "0.5"));
+    private static final float GROUND_ALBEDO = Float.parseFloat(System.getProperty("artemis.groundAlbedo", "0.3"));
     private static final float MIE_SCALE = Float.parseFloat(System.getProperty("artemis.atmoMie", "1.0"));
     private static final float SUN_RADIUS = Float.parseFloat(System.getProperty("artemis.sunRadius", "0.00465"));
     private static final float SKY_EXPOSURE = Float.parseFloat(System.getProperty("artemis.skyExposure", String.valueOf(3.8f / (float) Math.PI)));

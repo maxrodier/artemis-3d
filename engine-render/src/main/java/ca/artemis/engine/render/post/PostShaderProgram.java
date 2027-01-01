@@ -26,6 +26,10 @@ public class PostShaderProgram extends ShaderProgram {
     private GraphicsPipeline brightPipeline;
     private GraphicsPipeline blurPipeline;
     private GraphicsPipeline downsamplePipeline;
+    private GraphicsPipeline giSceneDownsamplePipeline;
+    private GraphicsPipeline giPipeline;
+    private GraphicsPipeline giBlurPipeline;
+    private GraphicsPipeline giApplyPipeline;
 
     protected PostShaderProgram(VulkanContext context, RenderPass renderPass) {
         super(context, renderPass);
@@ -43,6 +47,22 @@ public class PostShaderProgram extends ShaderProgram {
         return downsamplePipeline;
     }
 
+    public GraphicsPipeline getGiSceneDownsamplePipeline() {
+        return giSceneDownsamplePipeline;
+    }
+
+    public GraphicsPipeline getGiPipeline() {
+        return giPipeline;
+    }
+
+    public GraphicsPipeline getGiBlurPipeline() {
+        return giBlurPipeline;
+    }
+
+    public GraphicsPipeline getGiApplyPipeline() {
+        return giApplyPipeline;
+    }
+
     /** The base graphics pipeline is the full-resolution composite pipeline. */
     public GraphicsPipeline getCompositePipeline() {
         return graphicsPipeline;
@@ -54,14 +74,19 @@ public class PostShaderProgram extends ShaderProgram {
         if (brightPipeline != null) brightPipeline.close();
         if (blurPipeline != null) blurPipeline.close();
         if (downsamplePipeline != null) downsamplePipeline.close();
+        if (giSceneDownsamplePipeline != null) giSceneDownsamplePipeline.close();
+        if (giPipeline != null) giPipeline.close();
+        if (giBlurPipeline != null) giBlurPipeline.close();
+        if (giApplyPipeline != null) giApplyPipeline.close();
         super.close();
     }
 
     @Override
     protected DescriptorPool createDescriptorPool(VulkanDevice device) {
         return new DescriptorPool.Builder()
-            .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER, RenderingEngine.MAX_FRAMES_IN_FLIGHT * 10)
-            .setMaxSets(RenderingEngine.MAX_FRAMES_IN_FLIGHT * 7)
+            .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER, RenderingEngine.MAX_FRAMES_IN_FLIGHT * 40)
+            .addPoolSize(DescriptorType.UNIFORM_BUFFER, RenderingEngine.MAX_FRAMES_IN_FLIGHT * 8)
+            .setMaxSets(RenderingEngine.MAX_FRAMES_IN_FLIGHT * 12)
             .build(device);
     }
 
@@ -77,6 +102,16 @@ public class PostShaderProgram extends ShaderProgram {
                 .addDescriptorSetLayoutBinding(0, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addDescriptorSetLayoutBinding(1, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addDescriptorSetLayoutBinding(2, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .build(device),
+            // GI passes: primary input, filtered GI, depth, normal, albedo, camera uniforms
+            new DescriptorSetLayout.Builder()
+                .addDescriptorSetLayoutBinding(0, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(1, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(2, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(3, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(4, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(5, DescriptorType.UNIFORM_BUFFER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(6, DescriptorType.UNIFORM_BUFFER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build(device)
         };
     }
@@ -94,9 +129,17 @@ public class PostShaderProgram extends ShaderProgram {
         if (brightPipeline != null) brightPipeline.close();
         if (blurPipeline != null) blurPipeline.close();
         if (downsamplePipeline != null) downsamplePipeline.close();
+        if (giSceneDownsamplePipeline != null) giSceneDownsamplePipeline.close();
+        if (giPipeline != null) giPipeline.close();
+        if (giBlurPipeline != null) giBlurPipeline.close();
+        if (giApplyPipeline != null) giApplyPipeline.close();
         brightPipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_bright.frag", descriptorSetLayouts[0], halfW, halfH);
         blurPipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_blur.frag", descriptorSetLayouts[0], halfW, halfH);
         downsamplePipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_downsample.frag", descriptorSetLayouts[0], quarterW, quarterH);
+        giSceneDownsamplePipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_downsample.frag", descriptorSetLayouts[0], halfW, halfH);
+        giPipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_gi.frag", descriptorSetLayouts[2], halfW, halfH);
+        giBlurPipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_gi_blur.frag", descriptorSetLayouts[2], halfW, halfH);
+        giApplyPipeline = buildFullscreenPipeline(device, renderPass, "shaders/post_gi_apply.frag", descriptorSetLayouts[2], fullW, fullH);
         return buildFullscreenPipeline(device, renderPass, "shaders/post_composite.frag", descriptorSetLayouts[1], fullW, fullH);
     }
 

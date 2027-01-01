@@ -104,6 +104,10 @@ void main() {
     if (pc.uAlphaTest > 0.0 && texel.a <= pc.uAlphaTest) discard;
 
     outAlbedo = vec4(texel.rgb, 1.0);
-    outNormal = vec4(n, 0.0);
+    // Alpha-tested foliage/cards are thin translucent occluders rather than solid
+    // walls. Keep that classification in the unused normal alpha channel for the
+    // screen-space GI pass; the lighting subpass only reads xyz.
+    float thinTranslucent = (impostor || pc.uAlphaTest > 0.0 || (graphMode & 32) != 0) ? 1.0 : 0.0;
+    outNormal = vec4(n, thinTranslucent);
     outBaked = impostor ? vec4(0.0, 0.0, 0.0, 1.0) : vColor;
 }

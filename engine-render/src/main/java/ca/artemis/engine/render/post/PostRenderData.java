@@ -14,6 +14,7 @@ import ca.artemis.vulkan.api.framebuffer.FramebufferObject;
 import ca.artemis.vulkan.api.memory.VulkanSampler;
 import ca.artemis.engine.render.vulkan.mesh.Quad;
 import ca.artemis.engine.render.vulkan.mesh.Vertex.VertexKind;
+import ca.artemis.engine.render.RenderConfig;
 import ca.artemis.engine.render.RenderData;
 import ca.artemis.engine.render.ArtemisRenderingEngine;
 import ca.artemis.engine.render.entity.EntityRenderer;
@@ -23,6 +24,7 @@ public class PostRenderData extends RenderData {
 
     private final Quad quad;
     private final List<VulkanSampler> textureSamplers = new ArrayList<>();
+    private final List<VulkanSampler> nearestSamplers = new ArrayList<>();
     private final List<DescriptorSet> brightSets = new ArrayList<>();
     private final List<DescriptorSet> blurASets = new ArrayList<>();
     private final List<DescriptorSet> blurBSets = new ArrayList<>();
@@ -30,6 +32,11 @@ public class PostRenderData extends RenderData {
     private final List<DescriptorSet> blurCSets = new ArrayList<>();
     private final List<DescriptorSet> blurDSets = new ArrayList<>();
     private final List<DescriptorSet> compositeSets = new ArrayList<>();
+    private final List<DescriptorSet> giDownsampleSets = new ArrayList<>();
+    private final List<DescriptorSet> giRawSets = new ArrayList<>();
+    private final List<DescriptorSet> giBlurASets = new ArrayList<>();
+    private final List<DescriptorSet> giBlurBSets = new ArrayList<>();
+    private final List<DescriptorSet> giApplySets = new ArrayList<>();
 
     private final VulkanContext context;
     private final EntityRenderer entityRenderer;
@@ -40,6 +47,10 @@ public class PostRenderData extends RenderData {
     private FramebufferObject boundBloomB;
     private FramebufferObject boundBloomC;
     private FramebufferObject boundBloomD;
+    private FramebufferObject boundGiA;
+    private FramebufferObject boundGiB;
+    private FramebufferObject boundSceneGI;
+    private Object boundEntityRenderData;
 
     public PostRenderData(VulkanContext context, EntityRenderer entityRenderer, PostRenderer postRenderer) {
         this.context = context;
@@ -57,6 +68,14 @@ public class PostRenderData extends RenderData {
                 .setAddressModeV(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                 .setAddressModeW(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                 .build(device));
+            nearestSamplers.add(new VulkanSampler.Builder()
+                .setMagFilter(VK11.VK_FILTER_NEAREST)
+                .setMinFilter(VK11.VK_FILTER_NEAREST)
+                .setMipmapMode(VK11.VK_SAMPLER_MIPMAP_MODE_NEAREST)
+                .setAddressModeU(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                .setAddressModeV(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                .setAddressModeW(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                .build(device));
         }
     }
 
@@ -70,6 +89,11 @@ public class PostRenderData extends RenderData {
             blurCSets.add(new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[0]));
             blurDSets.add(new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[0]));
             compositeSets.add(new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[1]));
+            giDownsampleSets.add(new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[0]));
+            giRawSets.add(new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[2]));
+            giBlurASets.add(new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[2]));
+            giBlurBSets.add(new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[2]));
+            giApplySets.add(new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[2]));
         }
         refreshTargets(context);
     }
@@ -84,25 +108,56 @@ public class PostRenderData extends RenderData {
         FramebufferObject bloomB = postRenderer.getBloomTargetB();
         FramebufferObject bloomC = postRenderer.getBloomTargetC();
         FramebufferObject bloomD = postRenderer.getBloomTargetD();
-        if (scene == boundScene && bloomA == boundBloomA && bloomB == boundBloomB && bloomC == boundBloomC && bloomD == boundBloomD) return;
+        FramebufferObject giA = postRenderer.getGiTargetA();
+        FramebufferObject giB = postRenderer.getGiTargetB();
+        FramebufferObject sceneGI = postRenderer.getGiSceneTarget();
+        Object entityData = entityRenderer.getRenderData();
+        if (scene == boundScene && bloomA == boundBloomA && bloomB == boundBloomB && bloomC == boundBloomC && bloomD == boundBloomD
+            && giA == boundGiA && giB == boundGiB && sceneGI == boundSceneGI && entityData == boundEntityRenderData) return;
 
+        FramebufferObject chainScene = RenderConfig.DEFERRED ? sceneGI : scene;
         for (int i = 0; i < ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT; i++) {
             VulkanSampler sampler = textureSamplers.get(i);
-            brightSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            brightSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(chainScene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
             blurASets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomA.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
             blurBSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomB.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
             downsampleSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomA.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
             blurCSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomC.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
             blurDSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomD.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
-            compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(chainScene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
             compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomA.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1, DescriptorType.COMBINED_IMAGE_SAMPLER);
             compositeSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(bloomC.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 2, DescriptorType.COMBINED_IMAGE_SAMPLER);
+
+            if (RenderConfig.DEFERRED && entityData != null) {
+                giDownsampleSets.get(i).updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getImageView(i), sampler, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+                updateGiSet(giRawSets.get(i), giB.getImageView(i), giA.getImageView(i), scene, i);
+                updateGiSet(giBlurASets.get(i), giA.getImageView(i), giA.getImageView(i), scene, i);
+                updateGiSet(giBlurBSets.get(i), giB.getImageView(i), giA.getImageView(i), scene, i);
+                updateGiSet(giApplySets.get(i), scene.getImageView(i), giA.getImageView(i), scene, i);
+            }
         }
         boundScene = scene;
         boundBloomA = bloomA;
         boundBloomB = bloomB;
         boundBloomC = bloomC;
         boundBloomD = bloomD;
+        boundGiA = giA;
+        boundGiB = giB;
+        boundSceneGI = sceneGI;
+        boundEntityRenderData = entityData;
+    }
+
+    private void updateGiSet(DescriptorSet set, ca.artemis.vulkan.api.memory.VulkanImageView primaryView,
+            ca.artemis.vulkan.api.memory.VulkanImageView giView, FramebufferObject scene, int frame) {
+        VulkanSampler linear = textureSamplers.get(frame);
+        VulkanSampler nearest = nearestSamplers.get(frame);
+        set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(primaryView, linear, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 0, DescriptorType.COMBINED_IMAGE_SAMPLER);
+        set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(giView, linear, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1, DescriptorType.COMBINED_IMAGE_SAMPLER);
+        set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getDepthImageView(frame), nearest, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 2, DescriptorType.COMBINED_IMAGE_SAMPLER);
+        set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getExtraImageView(1, frame), nearest, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 3, DescriptorType.COMBINED_IMAGE_SAMPLER);
+        set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(scene.getExtraImageView(0, frame), nearest, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 4, DescriptorType.COMBINED_IMAGE_SAMPLER);
+        set.updateDescriptorBuffer(entityRenderer.getRenderData().getUniformBuffer(frame), entityRenderer.getRenderData().getUniformBuffer(frame).getByteSize(), 0, 5, DescriptorType.UNIFORM_BUFFER);
+        set.updateDescriptorBuffer(entityRenderer.getRenderData().getAtmosphere().getStateBuffer(frame), ca.artemis.engine.render.entity.AtmosphereLuts.STATE_BYTES, 0, 6, DescriptorType.UNIFORM_BUFFER);
     }
 
     @Override
@@ -145,10 +200,33 @@ public class PostRenderData extends RenderData {
         return compositeSets.get(index);
     }
 
+    public DescriptorSet getGiDownsampleSet(int index) {
+        return giDownsampleSets.get(index);
+    }
+
+    public DescriptorSet getGiRawSet(int index) {
+        return giRawSets.get(index);
+    }
+
+    public DescriptorSet getGiBlurASet(int index) {
+        return giBlurASets.get(index);
+    }
+
+    public DescriptorSet getGiBlurBSet(int index) {
+        return giBlurBSets.get(index);
+    }
+
+    public DescriptorSet getGiApplySet(int index) {
+        return giApplySets.get(index);
+    }
+
     @Override
     public void close() throws Exception {
         for (VulkanSampler textureSampler : textureSamplers) {
             textureSampler.close();
+        }
+        for (VulkanSampler nearestSampler : nearestSamplers) {
+            nearestSampler.close();
         }
         quad.close();
     }
