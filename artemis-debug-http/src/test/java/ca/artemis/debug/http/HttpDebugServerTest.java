@@ -51,6 +51,24 @@ class HttpDebugServerTest {
     }
 
     @Test
+    void servesControlPageWithoutTokenButDoesNotExposeToken() throws Exception {
+        HttpResponse<String> response = send(request("").build());
+
+        assertEquals(200, response.statusCode());
+        assertTrue(response.body().contains("Artemis Debug Control"));
+        assertTrue(response.body().contains("/time-of-day"));
+        assertTrue(!response.body().contains(TOKEN));
+    }
+
+    @Test
+    void controlPageIsAlsoAvailableAtUiPath() throws Exception {
+        HttpResponse<String> response = send(request("/ui").build());
+
+        assertEquals(200, response.statusCode());
+        assertTrue(response.body().contains("Debug token"));
+    }
+
+    @Test
     void rejectsRequestsWithoutToken() throws Exception {
         HttpResponse<String> response = send(request("/resources").build());
 

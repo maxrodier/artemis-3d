@@ -39,6 +39,7 @@ final class HttpDebugServer implements AutoCloseable {
     private final int requestedPort;
     private final String token;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final String debugUiHtml = loadDebugUiHtml();
     private HttpServer server;
     private ExecutorService executor;
 
@@ -85,14 +86,20 @@ final class HttpDebugServer implements AutoCloseable {
 
     private void handle(HttpExchange exchange) {
         try {
+            String method = exchange.getRequestMethod();
+            String path = exchange.getRequestURI().getPath();
+
+            if("GET".equals(method) && (path.equals(API_ROOT) || path.equals(API_ROOT + "/") || path.equals(API_ROOT + "/ui"))) {
+                sendHtml(exchange, 200, debugUiHtml);
+                return;
+            }
+
             if(!isAuthorized(exchange)) {
                 sendError(exchange, 401, "unauthorized", "A valid " + TOKEN_HEADER + " header is required");
                 return;
             }
             drainRequestBody(exchange);
 
-            String method = exchange.getRequestMethod();
-            String path = exchange.getRequestURI().getPath();
             Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
 
             if("GET".equals(method) && path.equals(API_ROOT + "/resources")) {
@@ -258,6 +265,27 @@ final class HttpDebugServer implements AutoCloseable {
             }
         }
         return query;
+    }
+
+    private void sendHtml(HttpExchange exchange, int status, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try(OutputStream output = exchange.getResponseBody()) {
+            output.write(bytes);
+        }
+    }
+
+    private static String loadDebugUiHtml() {
+        try(InputStream input = HttpDebugServer.class.getResourceAsStream("/debug-ui.html")) {
+            if(input == null) {
+                throw new IllegalStateException("Missing debug UI resource /debug-ui.html");
+            }
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        } catch(IOException e) {
+            throw new IllegalStateException("Failed to load debug UI resource", e);
+        }
     }
 
     private void sendJson(HttpExchange exchange, int status, ObjectNode body) throws IOException {

@@ -186,14 +186,20 @@ Useful properties:
 -Dartemis.debug.http.token.file=target/artemis-debug/debug-token
 ```
 
-If no port is configured, an ephemeral port is selected and printed at startup. Read the token from the token file:
+If no port is configured, an ephemeral port is selected and printed at startup. Open `/debug/v1/ui` on that host/port for a browser control page. The static page itself is not secret, but every API operation still requires the token. Read the token from the token file:
 
 ```bash
 TOKEN=$(cat target/artemis-debug/debug-token)
 BASE=http://127.0.0.1:47672/debug/v1
 ```
 
-Endpoints:
+Browser UI:
+
+```text
+GET /ui
+```
+
+API endpoints:
 
 ```text
 GET  /resources

@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Artemis Debug Control</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #101418;
+  --panel: #181f26;
+  --panel2: #202933;
+  --text: #dce5ee;
+  --muted: #8fa0b2;
+  --accent: #58a6ff;
+  --good: #63c785;
+  --bad: #f07575;
+  --border: #33404e;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+header {
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--border);
+  background: #0c1014;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+}
+h1 { margin: 0; font-size: 20px; font-weight: 650; }
+header span { color: var(--muted); }
+main { padding: 20px 24px 32px; max-width: 1280px; margin: 0 auto; }
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+.card h2 { margin: 0 0 12px; font-size: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; }
+label { display: block; color: var(--muted); margin: 10px 0 5px; }
+input, button {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel2);
+  color: var(--text);
+  padding: 7px 9px;
+  font: inherit;
+}
+input { width: 100%; }
+button { cursor: pointer; margin: 4px 4px 0 0; }
+button:hover { border-color: var(--accent); }
+button.primary { background: #164a7d; border-color: #2e79bd; }
+button.primary:hover { background: #1b5a96; }
+button:disabled { opacity: 0.55; cursor: default; }
+.row { display: flex; align-items: center; gap: 8px; }
+.row input { flex: 1; }
+.inline { display: inline-block; width: auto; }
+input[type=range] { padding: 0; }
+.status { min-height: 20px; margin-top: 10px; color: var(--muted); white-space: pre-wrap; }
+.status.ok { color: var(--good); }
+.status.error { color: var(--bad); }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 6px 7px; border-bottom: 1px solid var(--border); text-align: left; }
+th { color: var(--muted); font-weight: 600; }
+td { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.stat { background: var(--panel2); border-radius: 5px; padding: 9px; }
+.stat .name { color: var(--muted); font-size: 12px; }
+.stat .value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin-top: 2px; }
+.log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
+.log div { padding: 4px 0; border-bottom: 1px solid #26313c; }
+.small { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Artemis Debug Control</h1>
+  <span id="endpoint"></span>
+</header>
+<main>
+  <section class="card">
+    <h2>Connection</h2>
+    <div class="small">Paste the token from <code>target/artemis-debug/debug-token</code>. It is stored only in this browser origin's local storage.</div>
+    <label for="token">Debug token</label>
+    <div class="row">
+      <input id="token" type="password" autocomplete="off" placeholder="X-Artemis-Debug-Token">
+      <button id="saveToken" class="primary inline">Connect</button>
+      <button id="clearToken" class="inline">Clear</button>
+    </div>
+    <div id="connectionStatus" class="status">No token configured.</div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Time of day</h2>
+      <label for="hourRange">Hour</label>
+      <div class="row">
+        <input id="hourRange" type="range" min="0" max="23.9" step="0.1" value="12">
+        <input id="hourNumber" type="number" min="0" max="23.9" step="0.1" value="12" style="max-width: 90px">
+      </div>
+      <div>
+        <button data-hour="5.8">Dawn</button>
+        <button data-hour="12">Noon</button>
+        <button data-hour="15.5">Afternoon</button>
+        <button data-hour="18">Sunset</button>
+        <button data-hour="0">Midnight</button>
+      </div>
+      <button id="setTime" class="primary">Set time</button>
+      <div id="timeStatus" class="status"></div>
+    </section>
+
+    <section class="card">
+      <h2>Framebuffer capture</h2>
+      <label for="captureOutput">Output file name</label>
+      <input id="captureOutput" value="frame.png">
+      <button id="captureFrame" class="primary">Capture framebuffer</button>
+      <div id="captureStatus" class="status"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Render stats</h2>
+    <div id="stats" class="stats"></div>
+  </section>
+
+  <section class="card">
+    <h2>Resources</h2>
+    <table>
+      <thead><tr><th>Name</th><th>Kind</th><th>Size</th><th>Frame</th><th></th></tr></thead>
+      <tbody id="resources"><tr><td colspan="5">Not connected.</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Request log</h2>
+    <div id="requestLog" class="log"><div>No requests yet.</div></div>
+  </section>
+</main>
+<script>
+'use strict';
+
+const API_ROOT = '/debug/v1';
+const tokenInput = document.getElementById('token');
+const connectionStatus = document.getElementById('connectionStatus');
+const statsNode = document.getElementById('stats');
+const resourcesNode = document.getElementById('resources');
+const requestLog = document.getElementById('requestLog');
+const hourRange = document.getElementById('hourRange');
+const hourNumber = document.getElementById('hourNumber');
+
+document.getElementById('endpoint').textContent = location.origin + API_ROOT;
+
+const query = new URLSearchParams(location.search);
+if (query.has('token')) {
+  localStorage.setItem('artemis.debug.token', query.get('token'));
+  const clean = location.pathname;
+  history.replaceState(null, '', clean);
+}
+tokenInput.value = localStorage.getItem('artemis.debug.token') || '';
+
+function token() {
+  return tokenInput.value.trim();
+}
+
+function setStatus(node, text, kind) {
+  node.textContent = text || '';
+  node.className = 'status' + (kind ? ' ' + kind : '');
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
+}
+
+async function api(path, options = {}) {
+  const headers = Object.assign({}, options.headers || {});
+  if (token()) headers['X-Artemis-Debug-Token'] = token();
+  const response = await fetch(API_ROOT + path, Object.assign({}, options, {headers}));
+  const text = await response.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch (_) { body = {message: text}; }
+  if (!response.ok) {
+    const message = body && body.message ? body.message : ('HTTP ' + response.status);
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
+function addLog(text) {
+  if (requestLog.firstElementChild && requestLog.firstElementChild.textContent === 'No requests yet.') {
+    requestLog.textContent = '';
+  }
+  const line = document.createElement('div');
+  line.textContent = new Date().toLocaleTimeString() + '  ' + text;
+  requestLog.prepend(line);
+  while (requestLog.children.length > 12) requestLog.lastElementChild.remove();
+}
+
+async function pollRequest(id, statusNode) {
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const request = await api('/requests/' + encodeURIComponent(id));
+    if (request.status === 'completed') {
+      const files = request.outputFiles && request.outputFiles.length ? '\n' + request.outputFiles.join('\n') : '';
+      setStatus(statusNode, 'completed' + files, 'ok');
+      addLog(request.type + ' completed' + (files ? ': ' + request.outputFiles[0] : ''));
+      return request;
+    }
+    if (request.status === 'failed') {
+      setStatus(statusNode, 'failed: ' + (request.error || 'unknown error'), 'error');
+      addLog(request.type + ' failed: ' + (request.error || 'unknown error'));
+      return request;
+    }
+  }
+}
+
+async function submitAndTrack(path, statusNode, busyText) {
+  setStatus(statusNode, busyText);
+  try {
+    const request = await api(path, {method: 'POST'});
+    addLog(request.type + ' submitted');
+    return await pollRequest(request.id, statusNode);
+  } catch (error) {
+    setStatus(statusNode, error.message, 'error');
+    addLog('request failed: ' + error.message);
+    if (error.status === 401) setStatus(connectionStatus, 'Unauthorized. Check the debug token.', 'error');
+    return null;
+  }
+}
+
+function renderStats(stats) {
+  const entries = [
+    ['Rendered frames', stats.renderedFrames],
+    ['Resolution', stats.width + ' × ' + stats.height],
+    ['Successful presents', stats.successfulPresents],
+    ['Acquire timeouts', stats.acquireTimeouts],
+    ['Swapchain recreations', stats.swapchainRecreations],
+    ['Suspended', stats.renderingSuspended ? 'yes' : 'no']
+  ];
+  statsNode.innerHTML = entries.map(([name, value]) =>
+    '<div class="stat"><div class="name">' + escapeHtml(name) + '</div><div class="value">' + escapeHtml(value) + '</div></div>').join('');
+}
+
+function outputNameForResource(name) {
+  return name.replace(/[^A-Za-z0-9._-]+/g, '_') + '.bin';
+}
+
+function renderResources(resources) {
+  if (!resources.length) {
+    resourcesNode.innerHTML = '<tr><td colspan="5">No resources reported.</td></tr>';
+    return;
+  }
+  resourcesNode.innerHTML = '';
+  for (const resource of resources) {
+    const row = document.createElement('tr');
+    const name = document.createElement('td');
+    const kind = document.createElement('td');
+    const size = document.createElement('td');
+    const frame = document.createElement('td');
+    const action = document.createElement('td');
+    name.textContent = resource.name;
+    kind.textContent = resource.kind;
+    size.textContent = resource.byteSize + ' B';
+    frame.textContent = resource.frameInFlightIndex === undefined ? '—' : String(resource.frameInFlightIndex);
+    if (resource.kind === 'buffer') {
+      const button = document.createElement('button');
+      button.textContent = 'Dump';
+      button.addEventListener('click', () => {
+        const output = outputNameForResource(resource.name);
+        const status = document.getElementById('captureStatus');
+        submitAndTrack('/buffers/' + encodeURIComponent(resource.name) + '/dump?output=' + encodeURIComponent(output), status, 'dumping ' + resource.name + '…');
+      });
+      action.appendChild(button);
+    }
+    row.append(name, kind, size, frame, action);
+    resourcesNode.appendChild(row);
+  }
+}
+
+async function refreshState() {
+  if (!token()) {
+    setStatus(connectionStatus, 'No token configured.', 'error');
+    return;
+  }
+  try {
+    const stats = await api('/stats');
+    renderStats(stats);
+    const resources = await api('/resources');
+    renderResources(resources.resources || []);
+    setStatus(connectionStatus, 'Connected.', 'ok');
+  } catch (error) {
+    setStatus(connectionStatus, error.status === 401 ? 'Unauthorized. Check the debug token.' : error.message, 'error');
+  }
+}
+
+hourRange.addEventListener('input', () => { hourNumber.value = hourRange.value; });
+hourNumber.addEventListener('input', () => { hourRange.value = hourNumber.value; });
+document.querySelectorAll('[data-hour]').forEach(button => {
+  button.addEventListener('click', () => {
+    hourRange.value = button.dataset.hour;
+    hourNumber.value = button.dataset.hour;
+  });
+});
+
+document.getElementById('saveToken').addEventListener('click', () => {
+  localStorage.setItem('artemis.debug.token', token());
+  refreshState();
+});
+document.getElementById('clearToken').addEventListener('click', () => {
+  localStorage.removeItem('artemis.debug.token');
+  tokenInput.value = '';
+  setStatus(connectionStatus, 'No token configured.');
+});
+document.getElementById('setTime').addEventListener('click', () => {
+  const hour = Number(hourNumber.value);
+  submitAndTrack('/time-of-day?hour=' + encodeURIComponent(hour), document.getElementById('timeStatus'), 'setting time…');
+});
+document.getElementById('captureFrame').addEventListener('click', () => {
+  const output = document.getElementById('captureOutput').value.trim() || 'frame.png';
+  submitAndTrack('/framebuffer/capture?output=' + encodeURIComponent(output), document.getElementById('captureStatus'), 'capturing framebuffer…');
+});
+
+refreshState();
+setInterval(refreshState, 5000);
+</script>
+</body>
+</html>
