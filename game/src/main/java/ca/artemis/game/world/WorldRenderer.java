@@ -237,6 +237,12 @@ public class WorldRenderer {
 
                     float dx = px - camX, dy = py - camY, dz = pz - camZ;
                     float d2 = dx*dx + dy*dy + dz*dz;
+                    if (ms.paintedVegetation) {
+                        // The color and shadow shaders both fade painted vegetation to zero at
+                        // 150 m. Do not compact or draw instances that cannot contribute a pixel.
+                        float grassLimit = 150f + radius;
+                        if (d2 >= grassLimit * grassLimit) continue;
+                    }
                     if (levels != null) {
                         if (radius * radius < CULL_SCREEN_RATIO * CULL_SCREEN_RATIO * d2) continue;
                         int sel = ms.treeLevels != null ? treeLevel(ms, i, radius, d2) : meshLevel(ms, i, radius, d2);
@@ -611,6 +617,11 @@ public class WorldRenderer {
                     float px = inst[s+16], py = inst[s+17], pz = inst[s+18], r = inst[s+19];
                     if (r < minRadius) continue;
                     if (!inLightBox(lv, px, py, pz, r, half, dFar)) continue;
+                    if (ms.paintedVegetation) {
+                        float dx = px - camX, dy = py - camY, dz = pz - camZ;
+                        float grassLimit = 150f + r;
+                        if (dx*dx + dy*dy + dz*dz >= grassLimit * grassLimit) continue;
+                    }
                     if (front + 16 > back - 16) { overflow++; continue; } // stream full
                     boolean useLod1 = false;
                     if (hasLod1) {

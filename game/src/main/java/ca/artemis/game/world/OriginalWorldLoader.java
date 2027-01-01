@@ -1066,6 +1066,7 @@ public class OriginalWorldLoader {
             if (gpuMesh == null) continue;
             MeshSet meshSet = new MeshSet();
             meshSet.lod0 = gpuMesh;
+            meshSet.paintedVegetation = true;
             meshSet.instanceCount = entry.getValue().size();
             InstanceBuild instanceBuild = buildInstanceData(entry.getValue(), scan.instanceCellsByVegMesh.get(entry.getKey()), gpuMesh);
             meshSet.instances = instanceBuild.data;

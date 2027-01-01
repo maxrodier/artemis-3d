@@ -612,6 +612,8 @@ Painted vegetation needs a dedicated design because it is approximately 86% of f
 
 Current high-tier grass is fully faded by 150 m. Vegetation residency should therefore be tied to the active vegetation-quality fade distance plus a streaming margin, not to the much larger static/tree sector radius. Once that rule is applied, most of the million-placement problem disappears from memory and classification concerns.
 
+The full-resident renderer now applies the visibility part of that rule even without streaming: painted vegetation whose bounding sphere is beyond the 150 m zero-visibility distance is rejected during CPU classification before either the visible-instance stream or shadow-caster streams are compacted. This is not a residency or memory-saving mechanism, but it prevents invisible grass from consuming draw, shadow, or stream capacity. In the default spawn validation view it reduced visible source instances from roughly 220k to roughly 21.5k and eliminated main-stream overflow at the 131,072-instance budget.
+
 Tasks:
 
 - Derive vegetation load/keep radii from the actual fade end distance and vegetation quality tier, with hysteresis/margin to avoid boundary thrashing.

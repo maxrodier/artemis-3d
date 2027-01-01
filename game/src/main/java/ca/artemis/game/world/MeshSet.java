@@ -24,6 +24,7 @@ public class MeshSet {
     boolean hasOpaque;
     boolean hasBlend;
     boolean backdrop;             // low-detail world backdrop; excluded from sun-shadow caster collection
+    boolean paintedVegetation;      // embedded painted vegetation; shader-invisible beyond the 150 m grass fade
     int graphModeBits;            // mesh-set-local shader bits ORed into each material graph mode
     int[] cellFirst;           // cell table: instances [first, first+count) are cell-contiguous
     int[] cellCount;
