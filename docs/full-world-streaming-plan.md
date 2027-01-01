@@ -51,7 +51,7 @@ shadow classification: 3.4-3.5 ms
 
 A linear extrapolation to 1.23 million placements is not a precise prediction, but it is a useful lower-bound warning: tens of milliseconds of CPU work per frame before rendering. This is not viable.
 
-`MeshSet` already has `cellFirst`, `cellCount`, and `cellSphere` fields, but they are never populated. The classification path therefore falls back to scanning all instances.
+`MeshSet` now has populated `cellFirst`, `cellCount`, and `cellSphere` tables: instances are reordered at load time into contiguous conservative 100 m sector-cell runs without duplicating geometry. Classification uses those cells for coarse frustum/light-volume rejection before scanning their instances. This is only the first spatial step — the mesh-set list itself is still monolithic and global, so full-world streaming still needs sector-local ownership rather than one global archetype list.
 
 ### Instance buffers scale with total population
 
@@ -106,16 +106,13 @@ The current sequence is:
 
 There is no sector lifecycle, asynchronous asset pipeline, reference-counted cache, memory budget, or deferred destruction queue for GPU resources still used by in-flight frames.
 
-### Material descriptor sets are fixed startup resources
+### Material descriptor sets were fixed startup resources
 
-`EntityRenderData` currently allocates one material descriptor set per material per frame-in-flight, once at startup. Those sets come from `EntityShaderProgram`'s fixed pool of 4096 sets. This is already a hard blocker for streaming even before eviction is considered:
+The original renderer allocated one material descriptor set per material per frame-in-flight, once at startup, from a fixed pool of 4096 sets. That made the material count, texture lifetime, and descriptor-pool size accidental world-size limits.
 
-- the number of materials is no longer bounded by the startup region;
-- streamed materials need lifetime management;
-- descriptor sets referencing evicted images must not remain live;
-- a fixed 4096-set pool can become the world-size limit by accident.
+The first bindless replacement is now implemented. The static/skinned world layout has one descriptor set per frame-in-flight. Bindings 1-4 are fixed-capacity runtime-indexed texture tables (4096 slots per material texture channel on the current high-end target), and the material index is supplied in the draw push constants. Unused slots are initialized to the fallback texture because partially-bound descriptor indexing is not yet enabled. The device-selection path explicitly requires sampled-image-array dynamic indexing and validates the per-stage sampled-image limit before pipeline creation.
 
-The preferred direction is a bindless material/texture table using Vulkan 1.2 descriptor indexing, with per-draw material indices or compact material records instead of one descriptor set per material per frame. Descriptor indexing is core Vulkan 1.2 functionality, but its feature bits and limits must still be queried explicitly in device selection. A per-sector descriptor-pool/freeing design is the fallback, not the preferred architecture.
+This removes the frames-x-materials descriptor explosion and the fixed 4096-set pool dependency. It is not yet the complete streaming lifecycle: texture replacement/eviction still needs a slot owner, deferred updates after all in-flight frames retire, and preferably partially-bound/update-after-bind descriptor-indexing features. A per-sector descriptor-pool/freeing design remains only a fallback if the bindless lifecycle cannot satisfy streaming.
 
 ### The upload path is synchronous and queue-blocking
 
@@ -443,6 +440,24 @@ Validation:
 - no instance duplication, missing edge-overlap geometry, or LOD-state corruption;
 - material count can grow beyond the old fixed 4096-descriptor-pool model without startup failure;
 - descriptor/table eviction during validation produces no validation errors or use-after-free.
+
+#### Phase 4 implementation status
+
+Implemented foundations:
+
+- every archetype's instances are reordered into contiguous conservative 100 m sector-cell runs, with per-cell world-space spheres used by color-pass and shadow-caster classification;
+- indexed and direct-scan loads produce the same sector-cell ownership rules; cells are keyed by the original source coordinates, not by transformed render-space signs;
+- the fixed-region capture is unchanged after cell grouping;
+- material descriptor sets no longer scale as frames x materials: one set per frame owns four bindless texture tables, indexed by a material index in the push constants;
+- sampled-image-array dynamic indexing is an explicit device requirement, per-stage sampled-image capacity is validated, and a validation-enabled smoke run is clean;
+- the pre/post bindless fixed-route capture differs by less than 0.005 mean absolute 8-bit channel units with zero pixels above a difference of 10.
+
+Remaining Phase-4 gaps:
+
+- mesh sets and geometry are still owned in a monolithic global list; cell grouping is spatial metadata, not sector-local asset residency;
+- texture tables currently have fixed 4096-slot capacity and startup-only population;
+- texture-slot replacement/eviction, partially-bound descriptors, update-after-bind, and deferred in-flight lifetime rules are not implemented;
+- classification cost is reduced by coarse cells but still walks the global mesh-set list and cannot yet scale with an active streaming set.
 
 Exit criteria:
 

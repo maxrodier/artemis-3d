@@ -17,10 +17,10 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     vec4 env[10];        // [0] sky ambient rgb, [1] ground ambient rgb, [2].w sky mode, [7] sun dir, [9] sun radius, sky exposure, fog flag
 } ubo;
 
-layout(set = 0, binding = 1) uniform sampler2D tex;
-layout(set = 0, binding = 2) uniform sampler2D texDetailA;
-layout(set = 0, binding = 3) uniform sampler2D texB;
-layout(set = 0, binding = 4) uniform sampler2D texDetailB;
+layout(set = 0, binding = 1) uniform sampler2D tex[4096];
+layout(set = 0, binding = 2) uniform sampler2D texDetailA[4096];
+layout(set = 0, binding = 3) uniform sampler2D texB[4096];
+layout(set = 0, binding = 4) uniform sampler2D texDetailB[4096];
 layout(set = 0, binding = 7) uniform sampler2D shadowMap0;
 layout(set = 0, binding = 8) uniform sampler2D shadowMap1;
 layout(set = 0, binding = 9) uniform sampler2D shadowMap2;
@@ -46,6 +46,7 @@ layout(push_constant) uniform PushConstants {
     float uAlphaMode;
     vec4 uUvScales;
     float uGraphMode;
+    float uMaterialIndex;
 } pc;
 
 layout(location = 0) in vec3 vWorldPos;
@@ -61,6 +62,7 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     int graphMode = int(pc.uGraphMode + 0.5);
+    int materialIndex = int(pc.uMaterialIndex + 0.5);
     if ((graphMode & 512) != 0) {
         float clipHalfExtent = vBackdropClip.z + 0.05;
         if (abs(vWorldPos.x - vBackdropClip.x) <= clipHalfExtent
@@ -149,8 +151,8 @@ void main() {
         float ft = vi - f0;
         float f1 = mod(f0 + 1.0, 8.0);
         float cu = clamp(vUV.x, 0.004, 0.996);
-        vec4 ca = texture(tex, vec2((f0 + cu) / 8.0, vUV.y));
-        vec4 cb = texture(tex, vec2((f1 + cu) / 8.0, vUV.y));
+        vec4 ca = texture(tex[materialIndex], vec2((f0 + cu) / 8.0, vUV.y));
+        vec4 cb = texture(tex[materialIndex], vec2((f1 + cu) / 8.0, vUV.y));
         float al = mix(ca.a, cb.a, ft);
         texel = vec4((ca.rgb * ca.a * (1.0 - ft) + cb.rgb * cb.a * ft) / max(al, 1e-4), al);
         } else {
@@ -160,14 +162,14 @@ void main() {
         vec2 p = abc.xy / (abs(abc.x) + abs(abc.y) + abs(abc.z));
         if (abc.z < 0.0) p = (1.0 - abs(p.yx)) * vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
         vec2 f = floor((p * 0.5 + 0.5) * 7.0 + 0.5);
-        texel = texture(tex, (f + vUV) / 8.0);
+        texel = texture(tex[materialIndex], (f + vUV) / 8.0);
         }
     } else {
-        vec4 colorA = texture(tex, vUV * pc.uUvScales.x);
-        if ((graphMode & 2) != 0) colorA *= texture(texDetailA, vUV * pc.uUvScales.y);
+        vec4 colorA = texture(tex[materialIndex], vUV * pc.uUvScales.x);
+        if ((graphMode & 2) != 0) colorA *= texture(texDetailA[materialIndex], vUV * pc.uUvScales.y);
         if ((graphMode & 1) != 0) {
-            vec4 colorB = texture(texB, vUV * pc.uUvScales.z);
-            if ((graphMode & 4) != 0) colorB *= texture(texDetailB, vUV * pc.uUvScales.w);
+            vec4 colorB = texture(texB[materialIndex], vUV * pc.uUvScales.z);
+            if ((graphMode & 4) != 0) colorB *= texture(texDetailB[materialIndex], vUV * pc.uUvScales.w);
             texel = mix(colorA, colorB, clamp(vColor.r, 0.0, 1.0));
         } else {
             texel = colorA;
@@ -206,8 +208,8 @@ void main() {
     if (pc.uWater > 0.5 && pc.uWater < 1.5) {
         vec2 wuv = vWorldPos.xy * 0.045;
         // Original G3_Special_Water_01_Normal_01 is DXT5nm: x in alpha, y in green.
-        vec4 s1 = texture(tex, wuv + vec2(pc.uTime * 0.023, pc.uTime * 0.017));
-        vec4 s2 = texture(texDetailA, wuv * 1.7 - vec2(pc.uTime * 0.019, pc.uTime * 0.029));
+        vec4 s1 = texture(tex[materialIndex], wuv + vec2(pc.uTime * 0.023, pc.uTime * 0.017));
+        vec4 s2 = texture(texDetailA[materialIndex], wuv * 1.7 - vec2(pc.uTime * 0.019, pc.uTime * 0.029));
         vec2 xy1 = vec2(s1.a, s1.g) * 2.0 - 1.0;
         vec2 xy2 = vec2(s2.a, s2.g) * 2.0 - 1.0;
         vec2 rippleXY = xy1 + xy2;
@@ -255,8 +257,8 @@ void main() {
         // waterfall (G3 blend mode 7 'brighten'): flowing white veil, thicker towards the sheet's centre line
         // The waterfall diffuse texture carries almost no shape in RGB; its
         // original opacity role uses the alpha channel as the foam/streak field.
-        vec4 s0 = texture(tex, vec2(vUV.x, vUV.y - pc.uTime * 0.42));
-        vec4 s1 = texture(tex, vec2(vUV.x * 1.13 + 0.31, vUV.y * 1.31 - pc.uTime * 0.73));
+        vec4 s0 = texture(tex[materialIndex], vec2(vUV.x, vUV.y - pc.uTime * 0.42));
+        vec4 s1 = texture(tex[materialIndex], vec2(vUV.x * 1.13 + 0.31, vUV.y * 1.31 - pc.uTime * 0.73));
         float foam = s0.a * 0.68 + s1.a * 0.52;
         float streak = clamp((foam - 0.34) * 1.9, 0.0, 1.0);
         col = vec3(0.88, 0.94, 1.0) * (amb * 0.55 + zoneSun * 0.18 * sunVisibility + localDiffuse * 0.5 + vec3(0.055));

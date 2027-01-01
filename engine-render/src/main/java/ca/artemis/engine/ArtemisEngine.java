@@ -5,6 +5,7 @@ import ca.artemis.engine.core.Mouse;
 import ca.artemis.engine.core.Window;
 import ca.artemis.engine.render.debug.VkDebug;
 import ca.artemis.vulkan.api.context.VulkanContext;
+import ca.artemis.vulkan.api.context.VulkanDeviceFeatureRequirement;
 
 public class ArtemisEngine implements AutoCloseable {
     
@@ -25,6 +26,10 @@ public class ArtemisEngine implements AutoCloseable {
             .applicationName("Artemis 3D")
             .engineName("Artemis 3D Engine")
             .validationEnabled(Boolean.getBoolean("artemis.vulkan.validation"))
+            .requireDeviceFeature(VulkanDeviceFeatureRequirement.of(
+                "sampled image array dynamic indexing",
+                features -> features.shaderSampledImageArrayDynamicIndexing(),
+                features -> features.shaderSampledImageArrayDynamicIndexing(true)))
             .build();
         VkDebug.setEnabled(context.getInstance().isDebugUtilsEnabled());
     }

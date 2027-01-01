@@ -87,7 +87,7 @@ public class EntityRenderData extends RenderData {
     private final long startNanos = System.nanoTime();
 
     private final List<VulkanBuffer> uniformBuffers = new ArrayList<>(); // one per frame in flight
-    private final List<DescriptorSet[]> descriptorSets = new ArrayList<>(); // per frame -> per material
+    private final List<DescriptorSet[]> descriptorSets = new ArrayList<>(); // per frame -> one bindless world-material set
     private final List<SecondaryCommandBuffer> secondaryCommandBuffers = new ArrayList<>(); // one per frame in flight
     // lighting resolve + forward subpass buffers and the lighting descriptor sets
     private final List<SecondaryCommandBuffer> lightCommandBuffers = new ArrayList<>();
@@ -229,27 +229,61 @@ public class EntityRenderData extends RenderData {
 
     private void createDescriptorSets(VulkanContext context) {
         EntityShaderProgram program = entityRenderer.getShaderProgram();
+        int materialCount = world.getMaterialCount();
+        if (materialCount <= 0) throw new IllegalStateException("World exposes no materials for the bindless texture table");
+        if (materialCount > EntityShaderProgram.MATERIAL_TEXTURE_CAPACITY) {
+            throw new IllegalStateException("World material count " + materialCount
+                + " exceeds bindless capacity " + EntityShaderProgram.MATERIAL_TEXTURE_CAPACITY);
+        }
+        RenderTexture fallback = world.getMaterial(0);
         for (int f = 0; f < ArtemisRenderingEngine.MAX_FRAMES_IN_FLIGHT; f++) {
-            DescriptorSet[] sets = new DescriptorSet[world.getMaterialCount()];
-            for (int m = 0; m < sets.length; m++) {
-                DescriptorSet set = new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[0]);
-                set.updateDescriptorBuffer(uniformBuffers.get(f), UBO_BYTES, 0, 0, DescriptorType.UNIFORM_BUFFER);
-                RenderTexture mat = world.getMaterial(m);
-                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 1, DescriptorType.COMBINED_IMAGE_SAMPLER);
-                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView2(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 2, DescriptorType.COMBINED_IMAGE_SAMPLER);
-                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView3(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 3, DescriptorType.COMBINED_IMAGE_SAMPLER);
-                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(mat.getView4(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 4, DescriptorType.COMBINED_IMAGE_SAMPLER);
-                set.updateDescriptorBuffer(atmosphere.getStateBuffer(f), AtmosphereLuts.STATE_BYTES, 0, 5, DescriptorType.UNIFORM_BUFFER);
-                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(atmosphere.getSkyViewView(f), atmosphere.getSkyViewSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 6, DescriptorType.COMBINED_IMAGE_SAMPLER);
-                for (int c = 0; c < ShadowMap.CASCADES; c++) {
-                    VulkanImageView shadowView = shadowMap.getDepthView(c);
-                    int shadowLayout = VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-                    set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(shadowView, world.getSampler(), shadowLayout), 7 + c, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            DescriptorSet set = new DescriptorSet(context.getDevice(), program.getDescriptorPool(), program.getDescriptorSetLayouts()[0]);
+            set.updateDescriptorBuffer(uniformBuffers.get(f), UBO_BYTES, 0, 0, DescriptorType.UNIFORM_BUFFER);
+
+            // Four fixed-size bindless tables, indexed by material index in the shaders.
+            // Unused elements are deliberately initialized to the fallback texture: the
+            // layout does not use partially-bound descriptor indexing, so every element
+            // must always contain a valid image view. Streaming eviction can replace a
+            // slot with the same fallback after all frames that may reference it retire.
+            for (int binding = 1; binding <= 4; binding++) {
+                DescriptorSet.ImageDescriptor fallbackDescriptor = DescriptorSet.ImageDescriptor.combinedImageSampler(
+                    switch (binding) {
+                        case 1 -> fallback.getView();
+                        case 2 -> fallback.getView2();
+                        case 3 -> fallback.getView3();
+                        default -> fallback.getView4();
+                    }, world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                List<DescriptorSet.ImageDescriptor> descriptors = new ArrayList<>(EntityShaderProgram.MATERIAL_TEXTURE_CAPACITY);
+                for (int i = 0; i < EntityShaderProgram.MATERIAL_TEXTURE_CAPACITY; i++) descriptors.add(fallbackDescriptor);
+                for (int m = 0; m < materialCount; m++) {
+                    RenderTexture mat = world.getMaterial(m);
+                    descriptors.set(m, DescriptorSet.ImageDescriptor.combinedImageSampler(
+                        switch (binding) {
+                            case 1 -> mat.getView();
+                            case 2 -> mat.getView2();
+                            case 3 -> mat.getView3();
+                            default -> mat.getView4();
+                        }, world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
                 }
-                set.updateDescriptorBuffer(localLights.getBuffer(f), localLights.getBytes(), 0, 10, DescriptorType.STORAGE_BUFFER);
-                sets[m] = set;
+                // MemoryStack-backed descriptor updates use a shared thread-local frame;
+                // update large bindless tables in small contiguous chunks.
+                int chunkSize = 256;
+                for (int first = 0; first < descriptors.size(); first += chunkSize) {
+                    int end = Math.min(descriptors.size(), first + chunkSize);
+                    set.updateWrites(List.of(new DescriptorSet.ImageWrite(
+                        binding, first, DescriptorType.COMBINED_IMAGE_SAMPLER, descriptors.subList(first, end))));
+                }
             }
-            descriptorSets.add(sets);
+
+            set.updateDescriptorBuffer(atmosphere.getStateBuffer(f), AtmosphereLuts.STATE_BYTES, 0, 5, DescriptorType.UNIFORM_BUFFER);
+            set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(atmosphere.getSkyViewView(f), atmosphere.getSkyViewSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), 6, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            for (int c = 0; c < ShadowMap.CASCADES; c++) {
+                VulkanImageView shadowView = shadowMap.getDepthView(c);
+                int shadowLayout = VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+                set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(shadowView, world.getSampler(), shadowLayout), 7 + c, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            }
+            set.updateDescriptorBuffer(localLights.getBuffer(f), localLights.getBytes(), 0, 10, DescriptorType.STORAGE_BUFFER);
+            descriptorSets.add(new DescriptorSet[] {set});
         }
     }
 

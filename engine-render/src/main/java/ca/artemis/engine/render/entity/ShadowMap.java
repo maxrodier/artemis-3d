@@ -38,7 +38,7 @@ public class ShadowMap implements AutoCloseable {
     public static final int SIZE = Integer.getInteger("artemis.shadowSize", 2048);
     public static final int DEPTH_FORMAT = VK11.VK_FORMAT_D32_SFLOAT;
     /** push constants: mat4 lightVP + alpha reference and material graph mode */
-    public static final int PUSH_BYTES = 72;
+    public static final int PUSH_BYTES = 76;
 
     private final RenderPass renderPass;
     private final VulkanImage[] images = new VulkanImage[CASCADES];

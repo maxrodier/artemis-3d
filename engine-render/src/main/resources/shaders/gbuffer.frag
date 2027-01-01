@@ -13,10 +13,10 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     vec4 fogParams;
 } ubo;
 
-layout(set = 0, binding = 1) uniform sampler2D tex;
-layout(set = 0, binding = 2) uniform sampler2D texDetailA;
-layout(set = 0, binding = 3) uniform sampler2D texB;
-layout(set = 0, binding = 4) uniform sampler2D texDetailB;
+layout(set = 0, binding = 1) uniform sampler2D tex[4096];
+layout(set = 0, binding = 2) uniform sampler2D texDetailA[4096];
+layout(set = 0, binding = 3) uniform sampler2D texB[4096];
+layout(set = 0, binding = 4) uniform sampler2D texDetailB[4096];
 
 layout(push_constant) uniform PushConstants {
     float uTime;
@@ -25,6 +25,7 @@ layout(push_constant) uniform PushConstants {
     float uAlphaMode;
     vec4 uUvScales; // colorA, detailA, colorB, detailB coordinate scales
     float uGraphMode; // bit0 vertex-alpha blend, bit1 detailA, bit2 detailB
+    float uMaterialIndex;
 } pc;
 
 layout(location = 0) in vec3 vWorldPos;
@@ -42,6 +43,7 @@ layout(location = 2) out vec4 outBaked;   // rgb G3 baked light, a = vertex AO
 
 void main() {
     int graphMode = int(pc.uGraphMode + 0.5);
+    int materialIndex = int(pc.uMaterialIndex + 0.5);
     if ((graphMode & 512) != 0) {
         float clipHalfExtent = vBackdropClip.z + 0.05;
         if (abs(vWorldPos.x - vBackdropClip.x) <= clipHalfExtent
@@ -65,8 +67,8 @@ void main() {
         float ft = vi - f0;
         float f1 = mod(f0 + 1.0, 8.0);
         float cu = clamp(vUV.x, 0.004, 0.996);
-        vec4 ca = texture(tex, vec2((f0 + cu) / 8.0, vUV.y));
-        vec4 cb = texture(tex, vec2((f1 + cu) / 8.0, vUV.y));
+        vec4 ca = texture(tex[materialIndex], vec2((f0 + cu) / 8.0, vUV.y));
+        vec4 cb = texture(tex[materialIndex], vec2((f1 + cu) / 8.0, vUV.y));
         float al = mix(ca.a, cb.a, ft);
         texel = vec4((ca.rgb * ca.a * (1.0 - ft) + cb.rgb * cb.a * ft) / max(al, 1e-4), al);
         } else {
@@ -75,14 +77,14 @@ void main() {
         vec2 p = abc.xy / (abs(abc.x) + abs(abc.y) + abs(abc.z));
         if (abc.z < 0.0) p = (1.0 - abs(p.yx)) * vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
         vec2 f = floor((p * 0.5 + 0.5) * 7.0 + 0.5);
-        texel = texture(tex, (f + vUV) / 8.0);
+        texel = texture(tex[materialIndex], (f + vUV) / 8.0);
         }
     } else {
-        vec4 colorA = texture(tex, vUV * pc.uUvScales.x);
-        if ((graphMode & 2) != 0) colorA *= texture(texDetailA, vUV * pc.uUvScales.y);
+        vec4 colorA = texture(tex[materialIndex], vUV * pc.uUvScales.x);
+        if ((graphMode & 2) != 0) colorA *= texture(texDetailA[materialIndex], vUV * pc.uUvScales.y);
         if ((graphMode & 1) != 0) {
-            vec4 colorB = texture(texB, vUV * pc.uUvScales.z);
-            if ((graphMode & 4) != 0) colorB *= texture(texDetailB, vUV * pc.uUvScales.w);
+            vec4 colorB = texture(texB[materialIndex], vUV * pc.uUvScales.z);
+            if ((graphMode & 4) != 0) colorB *= texture(texDetailB[materialIndex], vUV * pc.uUvScales.w);
             texel = mix(colorA, colorB, clamp(vColor.r, 0.0, 1.0));
         } else {
             texel = colorA;

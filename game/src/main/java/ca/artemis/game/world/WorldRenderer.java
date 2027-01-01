@@ -435,7 +435,7 @@ public class WorldRenderer {
         LongBuffer pBuffers = stack.callocLong(2);
         LongBuffer pOffsets = stack.callocLong(2);
         LongBuffer pSet = stack.callocLong(1);
-        FloatBuffer pc = stack.callocFloat(9);
+        FloatBuffer pc = stack.callocFloat(10);
         RecordStats stats = new RecordStats();
 
       for (int blendPass = 0; blendPass < 2; blendPass++) {
@@ -477,7 +477,7 @@ public class WorldRenderer {
                         cb.bindPipelineCmd(VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, wantedPipeline);
                         boundPipeline = wantedPipeline;
                     }
-                    DescriptorSet set = frameSets[g.rangeMaterial[r]];
+                    DescriptorSet set = frameSets[0];
                     long setHandle = set.getHandle();
                     if (setHandle != boundSet) {
                         pSet.put(0, setHandle);
@@ -507,6 +507,7 @@ public class WorldRenderer {
                     pc.put(6, material.uvScales[2]);
                     pc.put(7, material.uvScales[3]);
                     pc.put(8, material.graphMode | ms.graphModeBits);
+                    pc.put(9, g.rangeMaterial[r]);
                     VK11.vkCmdPushConstants(cb.getCommandBuffer(), layout,
                         VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
                     VK11.vkCmdDrawIndexed(cb.getCommandBuffer(), g.rangeCount[r], span.count,
@@ -606,7 +607,7 @@ public class WorldRenderer {
         LongBuffer pBuffers = stack.callocLong(2);
         LongBuffer pOffsets = stack.callocLong(2);
         LongBuffer pSet = stack.callocLong(1);
-        FloatBuffer pc = stack.callocFloat(18);
+        FloatBuffer pc = stack.callocFloat(19);
         for (int i = 0; i < 16; i++) pc.put(i, lightVP[i]);
 
         VK11.vkCmdBindPipeline(cb, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.getHandle());
@@ -631,7 +632,7 @@ public class WorldRenderer {
                 for (int r = 0; r < g.rangeFirst.length; r++) {
                     int mat = g.rangeMaterial[r];
                     if (mats.materials.get(mat).blend || mat == mats.waterMaterialIndex) continue;
-                    long setHandle = frameSets[mat].getHandle();
+                    long setHandle = frameSets[0].getHandle();
                     if (setHandle != boundSet) {
                         pSet.put(0, setHandle);
                         VK11.vkCmdBindDescriptorSets(cb, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, pSet, null);
@@ -642,6 +643,7 @@ public class WorldRenderer {
                     if (alphaRef != lastAlphaRef || material.graphMode != lastGraphMode) {
                         pc.put(16, alphaRef);
                         pc.put(17, material.graphMode);
+                        pc.put(18, mat);
                         VK11.vkCmdPushConstants(cb, layout, VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
                         lastAlphaRef = alphaRef;
                         lastGraphMode = material.graphMode;

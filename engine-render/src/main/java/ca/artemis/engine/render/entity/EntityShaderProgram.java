@@ -23,9 +23,17 @@ import ca.artemis.engine.render.vulkan.ShaderProgram;
 
 public class EntityShaderProgram extends ShaderProgram {
 
-    public static final int MAX_DESCRIPTOR_SETS = 4096;
+    /** Fixed bindless capacity per material texture channel. Validated against per-stage sampled-image limits. */
+    public static final int MATERIAL_TEXTURE_CAPACITY = 4096;
+    private static final int MAX_DESCRIPTOR_SETS = 16;
 
     protected EntityShaderProgram(VulkanContext context, RenderPass renderPass) {
+        int requiredSampledImages = MATERIAL_TEXTURE_CAPACITY * 4 + 4; // four material channels + sky view + three shadow cascades
+        int maxPerStage = context.getPhysicalDevice().getProperties().limits().maxPerStageDescriptorSampledImages();
+        if (maxPerStage < requiredSampledImages) {
+            throw new IllegalStateException("Device supports only " + maxPerStage
+                + " per-stage sampled images; bindless world materials require " + requiredSampledImages);
+        }
         super(context, renderPass);
     }
 
@@ -33,7 +41,8 @@ public class EntityShaderProgram extends ShaderProgram {
     protected DescriptorPool createDescriptorPool(VulkanDevice device) {
         return new DescriptorPool.Builder()
             .addPoolSize(DescriptorType.UNIFORM_BUFFER, MAX_DESCRIPTOR_SETS * 2)
-            .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER, MAX_DESCRIPTOR_SETS * 8)
+            .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER,
+                (MATERIAL_TEXTURE_CAPACITY * 4 + 8) * MAX_DESCRIPTOR_SETS)
             .addPoolSize(DescriptorType.STORAGE_BUFFER, MAX_DESCRIPTOR_SETS)
             .setMaxSets(MAX_DESCRIPTOR_SETS)
             .build(device);
@@ -45,13 +54,13 @@ public class EntityShaderProgram extends ShaderProgram {
             new DescriptorSetLayout.Builder()
                 .addDescriptorSetLayoutBinding(0, DescriptorType.UNIFORM_BUFFER, 1,
                     VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-                .addDescriptorSetLayoutBinding(1, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                .addDescriptorSetLayoutBinding(1, DescriptorType.COMBINED_IMAGE_SAMPLER, MATERIAL_TEXTURE_CAPACITY,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-                .addDescriptorSetLayoutBinding(2, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                .addDescriptorSetLayoutBinding(2, DescriptorType.COMBINED_IMAGE_SAMPLER, MATERIAL_TEXTURE_CAPACITY,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-                .addDescriptorSetLayoutBinding(3, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                .addDescriptorSetLayoutBinding(3, DescriptorType.COMBINED_IMAGE_SAMPLER, MATERIAL_TEXTURE_CAPACITY,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
-                .addDescriptorSetLayoutBinding(4, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                .addDescriptorSetLayoutBinding(4, DescriptorType.COMBINED_IMAGE_SAMPLER, MATERIAL_TEXTURE_CAPACITY,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 // physically based sky: sky state (vec4[8]) and the sky-view LUT, shared by every material set
                 .addDescriptorSetLayoutBinding(5, DescriptorType.UNIFORM_BUFFER, 1,
@@ -260,7 +269,7 @@ public class EntityShaderProgram extends ShaderProgram {
                 .setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
             .setColorBlendState(blend)
             .setPushConstantRange(new PushConstantRange[]{
-                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36)})
+                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40)})
             .addDynamicState(VK11.VK_DYNAMIC_STATE_DEPTH_BIAS)
             .setDescriptorSetLayouts(descriptorSetLayouts)
             .setRenderPass(renderPass)
@@ -315,7 +324,7 @@ public class EntityShaderProgram extends ShaderProgram {
                 .setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
             .setColorBlendState(blend)
             .setPushConstantRange(new PushConstantRange[]{
-                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36)})
+                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40)})
             .addDynamicState(VK11.VK_DYNAMIC_STATE_DEPTH_BIAS)
             .setDescriptorSetLayouts(new DescriptorSetLayout[]{descriptorSetLayouts[0], skinnedLayout})
             .setRenderPass(renderPass)

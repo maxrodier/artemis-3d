@@ -26,6 +26,7 @@ layout(push_constant) uniform PushConstants {
     float uAlphaMode;
     vec4 uUvScales;
     float uGraphMode;
+    float uMaterialIndex;
 } pc;
 
 layout(location = 0) out vec3 vWorldPos;
