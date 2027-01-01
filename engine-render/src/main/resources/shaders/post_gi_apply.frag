@@ -50,7 +50,7 @@ vec2 projectUv(vec3 viewPos) {
 }
 
 float viewDistance(vec2 uv, float depth) {
-    if (depth >= 0.999999) return 1e6;
+    if (depth <= 0.0) return 1e6;
     return -viewPosition(uv, depth).z;
 }
 
@@ -91,7 +91,7 @@ void main() {
         return;
     }
     float depth = texture(depthTex, fragTexCoord).r;
-    if (depth >= 0.999999) {
+    if (depth <= 0.0) {
         outColour = scene;
         return;
     }

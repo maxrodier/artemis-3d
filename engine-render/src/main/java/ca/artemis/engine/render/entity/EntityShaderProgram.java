@@ -204,7 +204,7 @@ public class EntityShaderProgram extends ShaderProgram {
                 .setCullMode(VK11.VK_CULL_MODE_NONE)
                 .setFrontFace(VK11.VK_FRONT_FACE_COUNTER_CLOCKWISE))
             .setDepthStencilState(new DepthStencilState()
-                .setDepthTestEnable(true).setDepthWriteEnable(false).setDepthCompareOp(VK11.VK_COMPARE_OP_LESS))
+                .setDepthTestEnable(true).setDepthWriteEnable(false).setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
             .setColorBlendState(new ColorBlendState().addColorBlendAttachment(
                 new ColorBlendState.ColorBlendAttachment(true, VK11.VK_COLOR_COMPONENT_R_BIT | VK11.VK_COLOR_COMPONENT_G_BIT | VK11.VK_COLOR_COMPONENT_B_BIT)))
             .setPushConstantRange(new PushConstantRange[]{new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT, 0, 8)})
@@ -262,7 +262,7 @@ public class EntityShaderProgram extends ShaderProgram {
             .setDepthStencilState(new DepthStencilState()
                 .setDepthTestEnable(true)
                 .setDepthWriteEnable(depthWrite)
-                .setDepthCompareOp(VK11.VK_COMPARE_OP_LESS))
+                .setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
             .setColorBlendState(blend)
             .setPushConstantRange(new PushConstantRange[]{
                 new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36)})
@@ -322,7 +322,7 @@ public class EntityShaderProgram extends ShaderProgram {
             .setDepthStencilState(new DepthStencilState()
                 .setDepthTestEnable(true)
                 .setDepthWriteEnable(true)
-                .setDepthCompareOp(VK11.VK_COMPARE_OP_LESS))
+                .setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
             .setColorBlendState(blend)
             .setPushConstantRange(new PushConstantRange[]{
                 new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36)})
@@ -367,7 +367,7 @@ public class EntityShaderProgram extends ShaderProgram {
             .setDepthStencilState(new DepthStencilState()
                 .setDepthTestEnable(true)
                 .setDepthWriteEnable(depthWrite)
-                .setDepthCompareOp(VK11.VK_COMPARE_OP_LESS))
+                .setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
             .setColorBlendState(new ColorBlendState()
                 .addColorBlendAttachment(additive
                     ? new ColorBlendState.ColorBlendAttachment(true, colourMask, VK11.VK_BLEND_FACTOR_SRC_ALPHA, VK11.VK_BLEND_FACTOR_ONE)

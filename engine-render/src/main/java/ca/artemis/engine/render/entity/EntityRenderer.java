@@ -311,7 +311,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
         pClearValues.get(0).color().float32(1, clearColor[1]);
         pClearValues.get(0).color().float32(2, clearColor[2]);
         pClearValues.get(0).color().float32(3, 0.0f);
-        pClearValues.get(clearCount - 1).depthStencil().depth(1.0f);
+        pClearValues.get(clearCount - 1).depthStencil().depth(0.0f);
         
         PrimaryCommandBuffer commandBuffer = commandBuffers.get(frameIndex);
 

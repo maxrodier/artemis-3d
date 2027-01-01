@@ -680,7 +680,7 @@ public class EntityRenderData extends RenderData {
         float aspect = surface.getSurfaceExtent().width() / (float) surface.getSurfaceExtent().height();
         float[] view = camera.viewMatrix();
         float fovDeg = Float.parseFloat(System.getProperty("artemis.fov", RenderConfig.DEFAULT_FOV_DEGREES));
-        float[] proj = Matrix4f.perspective((float) Math.toRadians(fovDeg), aspect, 1.0f, RenderConfig.farPlane(world.getWorldSize()));
+        float[] proj = Matrix4f.reversedPerspectiveInfinite((float) Math.toRadians(fovDeg), aspect, 1.0f);
         float[] camPos = camera.eye();
         world.classify(view, (float) Math.tan(Math.toRadians(fovDeg * 0.5)), aspect, 1.0f, RenderConfig.farPlane(world.getWorldSize()),
             camPos[0], camPos[1], camPos[2], getFrameIndex());

@@ -494,13 +494,14 @@ public class WorldRenderer {
                             layout, 0, pSet, null);
                         boundSet = setHandle;
                     }
-                    // negative bias pulls water toward the camera so it wins
-                    // depth ties against nearly-coplanar terrain (z-fighting)
+                    // reversed-Z: positive bias increases depth, pulling water and authored
+                    // UseDepthBias materials toward the camera so they win coplanar depth ties
                     boolean isWater = g.rangeMaterial[r] == mats.waterMaterialIndex;
-                    int wantedBias = isWater ? 1 : 0;
+                    boolean biased = isWater || material.useDepthBias;
+                    int wantedBias = biased ? 1 : 0;
                     if (wantedBias != biasState) {
-                        VK11.vkCmdSetDepthBias(cb.getCommandBuffer(), isWater ? -2.0f : 0.0f, 0.0f,
-                            isWater ? -2.0f : 0.0f);
+                        VK11.vkCmdSetDepthBias(cb.getCommandBuffer(), biased ? 2.0f : 0.0f, 0.0f,
+                            biased ? 2.0f : 0.0f);
                         biasState = wantedBias;
                     }
                     // push constants: uTime, uWater flag (vertex-stage wave displacement)

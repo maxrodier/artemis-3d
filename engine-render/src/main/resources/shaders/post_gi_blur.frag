@@ -37,13 +37,13 @@ vec3 viewPosition(vec2 uv, float depth) {
 
 float viewDistance(vec2 uv) {
     float depth = texture(depthTex, uv).r;
-    if (depth >= 0.999999) return 1e6;
+    if (depth <= 0.0) return 1e6;
     return -viewPosition(uv, depth).z;
 }
 
 void main() {
     float centerDepth = texture(depthTex, fragTexCoord).r;
-    if (centerDepth >= 0.999999) {
+    if (centerDepth <= 0.0) {
         outColour = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }

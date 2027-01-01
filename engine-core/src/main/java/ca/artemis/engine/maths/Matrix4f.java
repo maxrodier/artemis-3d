@@ -59,6 +59,22 @@ public class Matrix4f {
         return m;
     }
 
+    /**
+     * Infinite reversed-Z perspective projection for Vulkan: near maps to depth 1,
+     * infinity maps to depth 0, Y flipped. The CPU-side far culling distance remains
+     * a separate visibility decision; this projection itself has no far clip plane.
+     */
+    public static float[] reversedPerspectiveInfinite(float fovyRad, float aspect, float zNear) {
+        float f = 1.0f / (float) Math.tan(fovyRad / 2.0);
+        float[] m = new float[16];
+        m[0]  = f / aspect;
+        m[5]  = -f; // Y flip for Vulkan NDC
+        m[10] = 0.0f;
+        m[11] = -1.0f;
+        m[14] = zNear;
+        return m;
+    }
+
     /** View matrix: camera at eye looking toward center, world up = +Z. */
     public static float[] lookAt(float ex, float ey, float ez, float cx, float cy, float cz) {
         // zAxis = normalize(eye - center)  (camera backward)
@@ -176,6 +192,12 @@ public class Matrix4f {
     /** Perspective projection for Vulkan: [0,1] depth, Y flipped. fov in radians. */
     public Matrix4f initPerspective(float fov, float aspectRatio, float zNear, float zFar) {
         System.arraycopy(perspective(fov, aspectRatio, zNear, zFar), 0, m, 0, 16);
+        return this;
+    }
+
+    /** Infinite reversed-Z perspective projection. fov in radians. */
+    public Matrix4f initReversedPerspectiveInfinite(float fov, float aspectRatio, float zNear) {
+        System.arraycopy(reversedPerspectiveInfinite(fov, aspectRatio, zNear), 0, m, 0, 16);
         return this;
     }
 

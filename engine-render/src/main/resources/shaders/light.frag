@@ -3,7 +3,7 @@
 
 // Deferred lighting resolve (subpass 1): reads the G-buffer as input attachments,
 // reconstructs world position from depth and applies the same lighting/zone/fog
-// model as the forward world.frag. Sky pixels (depth == 1) are left at the clear colour.
+// model as the forward world.frag. Sky pixels (depth == 0) are left at the clear colour.
 
 layout(set = 0, binding = 0) uniform CameraUBO {
     mat4 view;
@@ -303,10 +303,12 @@ layout(location = 0) out vec4 outColor;
 void main() {
     float depth = subpassLoad(gDepth).r;
     vec2 ndcXY = gl_FragCoord.xy / vec2(ubo.fogParams.z, ubo.fogParams.w) * 2.0 - 1.0;
-    if (depth >= 1.0) {
+    if (depth <= 0.0) {
         if (ubo.env[2].w < 0.5) discard; // no sky assets: keep the flat clear colour
-        vec4 far4 = inverse(ubo.proj * ubo.view) * vec4(ndcXY, 1.0, 1.0);
-        vec3 viewDir = normalize(far4.xyz / far4.w - ubo.camPos.xyz);
+        // Any nonzero depth on the same pixel ray gives the same direction; use the near-plane
+        // depth because zero is the singular infinite far point in the reversed-Z projection.
+        vec4 ray4 = inverse(ubo.proj * ubo.view) * vec4(ndcXY, 1.0, 1.0);
+        vec3 viewDir = normalize(ray4.xyz / ray4.w - ubo.camPos.xyz);
         vec3 skyCol = skyRadiance(viewDir);
         if (ubo.env[2].w > 2.5) {
             vec4 cl = cumulusClouds(viewDir);

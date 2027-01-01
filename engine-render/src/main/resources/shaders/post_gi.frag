@@ -49,7 +49,7 @@ vec2 hash22(vec2 p) {
     return fract((p3.xx + p3.yz) * p3.zy);
 }
 
-// Reconstruct view position using the engine's standard perspective projection.
+// Reconstruct view position from the engine's reversed infinite perspective projection.
 // View space looks down -Z, so visible depths are negative z values.
 vec3 viewPosition(vec2 uv, float depth) {
     vec2 ndc = uv * 2.0 - 1.0;
@@ -81,7 +81,7 @@ void main() {
     if (pc.enabled < 0.5) return;
 
     float depth = texture(depthTex, fragTexCoord).r;
-    if (depth >= 0.999999) return;
+    if (depth <= 0.0) return;
 
     vec4 normalWorldEncoded = texture(normalTex, fragTexCoord);
     vec3 normalWorld = normalWorldEncoded.xyz;
@@ -113,7 +113,7 @@ void main() {
         vec2 sampleUv = fragTexCoord + vec2(cos(angle), sin(angle)) * (sqrt(spiral) * radiusUv);
         if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) continue;
         float sampleDepth = texture(depthTex, sampleUv).r;
-        if (sampleDepth >= 0.999999) continue;
+        if (sampleDepth <= 0.0) continue;
 
         vec3 hitView = viewPosition(sampleUv, sampleDepth);
         vec3 deltaView = hitView - centerView;

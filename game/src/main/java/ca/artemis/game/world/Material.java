@@ -25,6 +25,8 @@ public class Material implements RenderTexture {
     public boolean blend;
     /** Original blend mode 7 (brighten): forward additive rather than conventional alpha. */
     public boolean additive;
+    /** Original shader requests hardware depth bias, usually for coplanar cloth/decal-like geometry. */
+    public boolean useDepthBias;
 
     @Override
     public VulkanImageView getView() {

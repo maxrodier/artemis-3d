@@ -837,6 +837,7 @@ public class OriginalWorldLoader {
                     material.additive = true;
                     if (lowerName.contains("water_falls")) material.graphMode |= 256;
                 }
+                material.useDepthBias = xshmat.useDepthBias();
                 mats.materialIndex.put(key, mats.materials.size());
                 mats.add(material);
                 uploaded++;
