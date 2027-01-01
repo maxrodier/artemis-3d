@@ -28,8 +28,8 @@ vec3 sunTransmittance(vec3 d) {
 }
 
 vec3 moonLight() {
-    // keeps its blue colour (no transmittance tint): w_moon * tint reproduces the legacy (0.085, 0.115, 0.21)
-    return atmo.moonDir.w * atmo.moonTint.rgb * smoothstep(-0.03, 0.02, atmo.moonDir.y);
+    // Moonlight uses the same atmospheric transmittance as the sun; the normalized tint replaces the sun's golden grade.
+    return atmo.moonDir.w * atmo.moonTint.rgb * sunTransmittance(atmo.moonDir.xyz);
 }
 
 // cosine-weighted irradiance of the sky-view LUT's upper hemisphere (stored radiance is pi * L)

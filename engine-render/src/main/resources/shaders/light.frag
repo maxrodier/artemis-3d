@@ -407,7 +407,14 @@ void main() {
     float shade = clamp(vColor.r, 0.0, 1.0);
     float baked = mix(0.65, 1.0, shade);
     vec3 ambientContribution = base * amb * baked;
-    vec3 col = base * (zoneSun * ndl * sunShadow(vWorldPos, n) + localLightDiffuse(vWorldPos, n)) + ambientContribution;
+    float visibility = sunShadow(vWorldPos, n);
+    const vec3 lightLuma = vec3(0.2126, 0.7152, 0.0722);
+    float keyDirect = dot(zoneSun, lightLuma);
+    float keySky = dot(skyAmb, lightLuma);
+    float shadowBudget = keyDirect / max(keyDirect + keySky, 1e-5);
+    float moonWeight = 1.0 - smoothstep(-0.0349, 0.1392, ubo.env[7].z);
+    visibility = mix(visibility, mix(1.0, visibility, shadowBudget), moonWeight);
+    vec3 col = base * (zoneSun * ndl * visibility + localLightDiffuse(vWorldPos, n)) + ambientContribution;
 
     // wet sheen: Fresnel sky reflection on rain-wet surfaces. It is sky-light reflection,
     // so it belongs to the ambient share used by the GI/AO composite.
@@ -426,7 +433,6 @@ void main() {
     if (adanosFogOn()) fogAmount = clamp(mix(adanosFogAmount(vWorldPos), fogAmount, fogW > 0.001 ? zw : 0.0), 0.0, 1.0);
     vec3 ambientAfterFog = (ambientContribution + ambientReflection) * (1.0 - fogAmount);
     col = mix(col, fogCol, fogAmount);
-    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
-    float ambientShare = clamp(dot(ambientAfterFog, luma) / max(dot(col, luma), 1e-4), 0.0, 1.0);
+    float ambientShare = clamp(dot(ambientAfterFog, lightLuma) / max(dot(col, lightLuma), 1e-4), 0.0, 1.0);
     outColor = vec4(col, ambientShare);
 }
