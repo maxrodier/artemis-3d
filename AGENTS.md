@@ -34,7 +34,7 @@ Validation-enabled smoke run:
 ```bash
 java -Dartemis.vulkan.validation=true -Dartemis.width=800 -Dartemis.height=600 \
   -Dartemis.dayMinutes=0 -Dartemis.originalRadiusSectors=1 \
-  -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar --frames 5
+  -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar --headless --frames 5
 ```
 
 Resize validation:
@@ -42,7 +42,7 @@ Resize validation:
 ```bash
 java -Dartemis.vulkan.validation=true -Dartemis.width=800 -Dartemis.height=600 \
   -Dartemis.dayMinutes=0 -Dartemis.originalRadiusSectors=1 -Dartemis.testResize=3 \
-  -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar --frames 8
+  -jar game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar --headless --frames 8
 ```
 
 For both smoke runs, inspect output for `[vulkan ` validation lines; the expected count is zero.

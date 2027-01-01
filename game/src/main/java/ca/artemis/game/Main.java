@@ -13,6 +13,7 @@ public class Main {
      *   --width px --height px         window/backbuffer size (default 1920x1080)
      *   --field-of-view deg            vertical fov (default 60)
      *   --frames N                     exit after N rendered frames
+     *   --headless                     keep the render window hidden
      *   --capture                      route capture mode (requires --route)
      *   --route file                   g3-camera-route-v1 camera script
      *   --output dir                   capture output directory
@@ -55,6 +56,7 @@ public class Main {
                     case "--field-of-view" -> System.setProperty("artemis.fov", args[++i]);
                     case "--frames" -> System.setProperty("autoexit", args[++i]);
                     case "--capture" -> System.setProperty("artemis.capture", "true");
+                    case "--headless" -> System.setProperty("artemis.headless", "true");
                     case "--route" -> System.setProperty("artemis.route", args[++i]);
                     case "--output" -> System.setProperty("artemis.captureOutput", args[++i]);
                     case "--origin" -> {
