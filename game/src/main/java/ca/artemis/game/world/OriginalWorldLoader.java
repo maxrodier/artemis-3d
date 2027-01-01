@@ -70,6 +70,7 @@ public class OriginalWorldLoader {
     private static final boolean SUPPRESS_COVERED_BACKDROP_OBJECTS = Boolean.parseBoolean(System.getProperty("artemis.backdropSuppressCoveredObjects", "true"));
     private static final boolean USE_WORLD_INDEX = Boolean.parseBoolean(System.getProperty("artemis.worldIndex", "true"));
     private static final boolean REBUILD_WORLD_INDEX = Boolean.parseBoolean(System.getProperty("artemis.rebuildWorldIndex", "false"));
+    private static final boolean USE_INSTANCE_CELLS = Boolean.parseBoolean(System.getProperty("artemis.instanceCells", "true"));
 
     private static final String[] BACKDROP_NODES = {
         "g3_world_01/world/_level/g3_world_lowpoly_01_levelmesh_01/g3_world_lowpoly_landscape_01_spg.node",
@@ -225,10 +226,13 @@ public class OriginalWorldLoader {
 
     private static final class Scan {
         final Map<String, List<float[]>> instancesByMesh = new LinkedHashMap<>();
+        final Map<String, List<Long>> instanceCellsByMesh = new LinkedHashMap<>();
         final Map<String, MeshLodInfo> lodInfoByMeshKey = new HashMap<>();
         final Map<String, List<float[]>> instancesByVegMesh = new LinkedHashMap<>();
+        final Map<String, List<Long>> instanceCellsByVegMesh = new LinkedHashMap<>();
         final Map<String, VegMeshData> vegMeshByKey = new LinkedHashMap<>();
         final Map<String, List<float[]>> instancesByTree = new LinkedHashMap<>();
+        final Map<String, List<Long>> instanceCellsByTree = new LinkedHashMap<>();
         final Map<String, String> resourceByTreeKey = new HashMap<>();
         final List<String> treePlacementDump = new ArrayList<>();
         final List<float[]> lights = new ArrayList<>();
@@ -382,11 +386,13 @@ public class OriginalWorldLoader {
                 continue;
             }
             scan.parsedNodes++;
+            int sourceX = sectorCoordinate(filename, true);
+            int sourceZ = sectorCoordinate(filename, false);
 
             for (G3Node.Entity entity : node.entities()) {
                 if (entity.enabled()) scanLight(scan, entity);
                 if (!entity.enabled() || !entity.renderingEnabled()) continue;
-                if (detailSector && LOAD_VEGETATION) scanVegetation(scan, node, entity, meshLocator);
+                if (detailSector && LOAD_VEGETATION) scanVegetation(scan, node, entity, meshLocator, sourceX, sourceZ);
                 String resource = entity.renderResource();
                 if (resource == null || resource.isEmpty()) continue;
                 String lowerResource = resource.toLowerCase(Locale.ROOT).replace('\\', '/');
@@ -403,6 +409,8 @@ public class OriginalWorldLoader {
                     float[] renderMatrix = G3Transforms.instanceMatrix(matrix12(entity.worldMatrix()));
                     String treeKey = meshKey(resource);
                     scan.instancesByTree.computeIfAbsent(treeKey, k -> new ArrayList<>()).add(renderMatrix);
+                    addInstanceCell(scan.instanceCellsByTree, treeKey,
+                        instanceCellKey(sector, sourceX, sourceZ, entity.worldX(), entity.worldZ()));
                     scan.resourceByTreeKey.putIfAbsent(treeKey, resource);
                     scan.treePlacementDump.add(basename(resource).toLowerCase(Locale.ROOT)
                         + "\t" + entity.worldX() + "\t" + entity.worldY() + "\t" + entity.worldZ());
@@ -456,6 +464,8 @@ public class OriginalWorldLoader {
                 if (lodInfo == null) lodInfo = MeshLodInfo.single(resource);
                 String meshKey = (lodDescriptor ? "xlmsh:" + meshKey(placedResource) : "xcmsh:" + meshKey(resource));
                 scan.instancesByMesh.computeIfAbsent(meshKey, k -> new ArrayList<>()).add(renderMatrix);
+                addInstanceCell(scan.instanceCellsByMesh, meshKey,
+                    instanceCellKey(sector, sourceX, sourceZ, entity.worldX(), entity.worldZ()));
                 scan.lodInfoByMeshKey.putIfAbsent(meshKey, lodInfo);
                 scan.totalXcmshPlacements++;
             }
@@ -501,6 +511,7 @@ public class OriginalWorldLoader {
                 float[] v = vegetation.values;
                 scan.instancesByVegMesh.computeIfAbsent(key, k -> new ArrayList<>())
                     .add(vegetationRenderMatrix(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], vegetation.color));
+                addInstanceCell(scan.instanceCellsByVegMesh, key, sourceCellKey(vegetation.sourceX, vegetation.sourceZ));
                 scan.vegetationPlacements++;
             }
         }
@@ -528,6 +539,8 @@ public class OriginalWorldLoader {
                 float[] renderMatrix = G3Transforms.instanceMatrix(records.matrix12());
                 String treeKey = meshKey(resource);
                 scan.instancesByTree.computeIfAbsent(treeKey, k -> new ArrayList<>()).add(renderMatrix);
+                addInstanceCell(scan.instanceCellsByTree, treeKey,
+                    instanceCellKey(sector, records.sourceX, records.sourceZ, records.worldX(), records.worldZ()));
                 scan.resourceByTreeKey.putIfAbsent(treeKey, resource);
                 scan.treePlacementDump.add(basename(resource).toLowerCase(Locale.ROOT)
                     + "\t" + records.worldX() + "\t" + records.worldY() + "\t" + records.worldZ());
@@ -578,6 +591,8 @@ public class OriginalWorldLoader {
             if (lodInfo == null) lodInfo = MeshLodInfo.single(resource);
             String meshKey = (lodDescriptor ? "xlmsh:" + meshKey(placedResource) : "xcmsh:" + meshKey(resource));
             scan.instancesByMesh.computeIfAbsent(meshKey, k -> new ArrayList<>()).add(renderMatrix);
+            addInstanceCell(scan.instanceCellsByMesh, meshKey,
+                instanceCellKey(sector, records.sourceX, records.sourceZ, records.worldX(), records.worldZ()));
             scan.lodInfoByMeshKey.putIfAbsent(meshKey, lodInfo);
             scan.totalXcmshPlacements++;
         }
@@ -669,7 +684,7 @@ public class OriginalWorldLoader {
         return diffuseTexture.toLowerCase(Locale.ROOT) + "|" + meshResource.toLowerCase(Locale.ROOT);
     }
 
-    private void scanVegetation(Scan scan, G3Node node, G3Node.Entity entity, AssetLocator meshLocator) {
+    private void scanVegetation(Scan scan, G3Node node, G3Node.Entity entity, AssetLocator meshLocator, int sourceX, int sourceZ) {
         for (G3Node.PropertySet propertySet : entity.propertySets()) {
             if (!"eCVegetation_PS".equals(propertySet.className()) || propertySet.classPayload() == null) continue;
             try {
@@ -692,6 +707,7 @@ public class OriginalWorldLoader {
                     if (key == null) continue;
                     float[] renderMatrix = vegetationRenderMatrix(placement);
                     scan.instancesByVegMesh.computeIfAbsent(key, k -> new ArrayList<>()).add(renderMatrix);
+                    addInstanceCell(scan.instanceCellsByVegMesh, key, sourceCellKey(sourceX, sourceZ));
                     scan.vegetationPlacements++;
                 }
             } catch (Exception e) {
@@ -947,7 +963,14 @@ public class OriginalWorldLoader {
             meshSet.lod0 = gpuMesh;
             meshSet.instanceCount = entry.getValue().size();
             float[] selectionBounds = selectionBounds(gpuMesh, lodInfo);
-            meshSet.instances = buildInstanceData(entry.getValue(), selectionBounds[0], selectionBounds[1], selectionBounds[2], selectionBounds[3]);
+            InstanceBuild instanceBuild = buildInstanceData(entry.getValue(), scan.instanceCellsByMesh.get(entry.getKey()),
+                selectionBounds[0], selectionBounds[1], selectionBounds[2], selectionBounds[3]);
+            meshSet.instances = instanceBuild.data;
+            if (USE_INSTANCE_CELLS) {
+                meshSet.cellFirst = instanceBuild.cellFirst;
+                meshSet.cellCount = instanceBuild.cellCount;
+                meshSet.cellSphere = instanceBuild.cellSphere;
+            }
             if (entry.getKey().contains("world_oceanmesh")) meshSet.graphModeBits = 1024;
             if (levels.length > 1) {
                 meshSet.meshLevels = levels;
@@ -1006,7 +1029,13 @@ public class OriginalWorldLoader {
             MeshSet meshSet = new MeshSet();
             meshSet.lod0 = gpuMesh;
             meshSet.instanceCount = entry.getValue().size();
-            meshSet.instances = buildInstanceData(entry.getValue(), gpuMesh);
+            InstanceBuild instanceBuild = buildInstanceData(entry.getValue(), scan.instanceCellsByVegMesh.get(entry.getKey()), gpuMesh);
+            meshSet.instances = instanceBuild.data;
+            if (USE_INSTANCE_CELLS) {
+                meshSet.cellFirst = instanceBuild.cellFirst;
+                meshSet.cellCount = instanceBuild.cellCount;
+                meshSet.cellSphere = instanceBuild.cellSphere;
+            }
             resolveMaterials(gpuMesh);
             meshSet.hasOpaque = true;
             totalInstances += meshSet.instanceCount;
@@ -1024,7 +1053,13 @@ public class OriginalWorldLoader {
             MeshSet meshSet = new MeshSet();
             meshSet.lod0 = gpuMesh;
             meshSet.instanceCount = entry.getValue().size();
-            meshSet.instances = buildInstanceData(entry.getValue(), gpuMesh);
+            InstanceBuild instanceBuild = buildInstanceData(entry.getValue(), scan.instanceCellsByTree.get(entry.getKey()), gpuMesh);
+            meshSet.instances = instanceBuild.data;
+            if (USE_INSTANCE_CELLS) {
+                meshSet.cellFirst = instanceBuild.cellFirst;
+                meshSet.cellCount = instanceBuild.cellCount;
+                meshSet.cellSphere = instanceBuild.cellSphere;
+            }
             GpuMesh[] levels = treeLevelsByKey.get(entry.getKey());
             if (levels.length > 1) {
                 meshSet.treeLevels = levels;
@@ -1575,25 +1610,114 @@ public class OriginalWorldLoader {
         java.util.Arrays.fill(meshSet.lodSeen, -1f);
     }
 
-    private static float[] buildInstanceData(List<float[]> matrices, GpuMesh lod0) {
-        return buildInstanceData(matrices, lod0.boundsCenter[0], lod0.boundsCenter[1], lod0.boundsCenter[2], lod0.boundsRadius);
+    private static final class InstanceBuild {
+        final float[] data;
+        final int[] cellFirst;
+        final int[] cellCount;
+        final float[] cellSphere;
+
+        InstanceBuild(float[] data, int[] cellFirst, int[] cellCount, float[] cellSphere) {
+            this.data = data;
+            this.cellFirst = cellFirst;
+            this.cellCount = cellCount;
+            this.cellSphere = cellSphere;
+        }
     }
 
-    private static float[] buildInstanceData(List<float[]> matrices, float cx, float cy, float cz, float r) {
-        float[] data = new float[matrices.size() * 20];
-        for (int i = 0; i < matrices.size(); i++) {
+    private static float[] buildInstanceData(List<float[]> matrices, GpuMesh lod0) {
+        return buildInstanceData(matrices, null, lod0).data;
+    }
+
+    private static InstanceBuild buildInstanceData(List<float[]> matrices, List<Long> cellKeys, GpuMesh lod0) {
+        return buildInstanceData(matrices, cellKeys,
+            lod0.boundsCenter[0], lod0.boundsCenter[1], lod0.boundsCenter[2], lod0.boundsRadius);
+    }
+
+    /**
+     * Packs matrices into MeshSet instance data and reorders them into contiguous 100 m
+     * sector-cell runs. The MeshSet remains the global geometry/material archetype; each
+     * cell run is the sector-local batch metadata used for coarse culling and, later,
+     * streaming residency decisions.
+     */
+    private static InstanceBuild buildInstanceData(List<float[]> matrices, List<Long> cellKeys, float cx, float cy, float cz, float r) {
+        int count = matrices.size();
+        float[] unordered = new float[count * 20];
+        for (int i = 0; i < count; i++) {
             float[] m = matrices.get(i);
             int d = i * 20;
-            System.arraycopy(m, 0, data, d, 16);
-            data[d+16] = m[0]*cx + m[4]*cy + m[8]*cz + m[12];
-            data[d+17] = m[1]*cx + m[5]*cy + m[9]*cz + m[13];
-            data[d+18] = m[2]*cx + m[6]*cy + m[10]*cz + m[14];
+            System.arraycopy(m, 0, unordered, d, 16);
+            unordered[d+16] = m[0]*cx + m[4]*cy + m[8]*cz + m[12];
+            unordered[d+17] = m[1]*cx + m[5]*cy + m[9]*cz + m[13];
+            unordered[d+18] = m[2]*cx + m[6]*cy + m[10]*cz + m[14];
             float sx = m[0]*m[0] + m[1]*m[1] + m[2]*m[2];
             float sy = m[4]*m[4] + m[5]*m[5] + m[6]*m[6];
             float sz = m[8]*m[8] + m[9]*m[9] + m[10]*m[10];
-            data[d+19] = r * (float) Math.sqrt(Math.max(sx, Math.max(sy, sz)));
+            unordered[d+19] = r * (float) Math.sqrt(Math.max(sx, Math.max(sy, sz)));
         }
-        return data;
+
+        java.util.TreeMap<Long, List<Integer>> groups = new java.util.TreeMap<>();
+        boolean keyed = cellKeys != null && cellKeys.size() == count;
+        for (int i = 0; i < count; i++) {
+            groups.computeIfAbsent(keyed ? cellKeys.get(i) : 0L, k -> new ArrayList<>()).add(i);
+        }
+        int cells = groups.size();
+        int[] cellFirst = new int[cells];
+        int[] cellCount = new int[cells];
+        float[] cellSphere = new float[cells * 4];
+        float[] data = new float[unordered.length];
+        int cell = 0;
+        int out = 0;
+        for (List<Integer> indices : groups.values()) {
+            int first = out;
+            float minX=Float.MAX_VALUE, minY=Float.MAX_VALUE, minZ=Float.MAX_VALUE;
+            float maxX=-Float.MAX_VALUE, maxY=-Float.MAX_VALUE, maxZ=-Float.MAX_VALUE;
+            for (int index : indices) {
+                int src = index * 20;
+                float x = unordered[src+16], y = unordered[src+17], z = unordered[src+18], radius = unordered[src+19];
+                minX = Math.min(minX, x - radius); maxX = Math.max(maxX, x + radius);
+                minY = Math.min(minY, y - radius); maxY = Math.max(maxY, y + radius);
+                minZ = Math.min(minZ, z - radius); maxZ = Math.max(maxZ, z + radius);
+                System.arraycopy(unordered, src, data, out * 20, 20);
+                out++;
+            }
+            float centerX = (minX + maxX) * 0.5f;
+            float centerY = (minY + maxY) * 0.5f;
+            float centerZ = (minZ + maxZ) * 0.5f;
+            float sphereRadius = 0f;
+            for (int index : indices) {
+                int src = index * 20;
+                float dx = unordered[src+16] - centerX;
+                float dy = unordered[src+17] - centerY;
+                float dz = unordered[src+18] - centerZ;
+                sphereRadius = Math.max(sphereRadius, (float) Math.sqrt(dx*dx + dy*dy + dz*dz) + unordered[src+19]);
+            }
+            cellFirst[cell] = first;
+            cellCount[cell] = out - first;
+            cellSphere[cell*4] = centerX;
+            cellSphere[cell*4+1] = centerY;
+            cellSphere[cell*4+2] = centerZ;
+            cellSphere[cell*4+3] = sphereRadius;
+            cell++;
+        }
+        return new InstanceBuild(data, cellFirst, cellCount, cellSphere);
+    }
+
+    private static void addInstanceCell(Map<String, List<Long>> cellsByKey, String key, long cellKey) {
+        cellsByKey.computeIfAbsent(key, k -> new ArrayList<>()).add(cellKey);
+    }
+
+    private static long instanceCellKey(boolean useSourceSector, int sourceX, int sourceZ, float worldX, float worldZ) {
+        return useSourceSector ? sourceCellKey(sourceX, sourceZ)
+            : packCell(Math.floorDiv((int) Math.floor(worldX), 10_000), Math.floorDiv((int) Math.floor(worldZ), 10_000));
+    }
+
+    private static long sourceCellKey(int sourceX, int sourceZ) {
+        if (sourceX == Integer.MIN_VALUE || sourceZ == Integer.MIN_VALUE) return 0L;
+        return packCell(Math.floorDiv(sourceX, 10_000), Math.floorDiv(sourceZ, 10_000));
+    }
+
+    private static long packCell(int x, int z) {
+        return ((long) x << 32) | (z & 0xffffffffL);
     }
 
     private void resolveMaterials(GpuMesh mesh) {
@@ -1627,6 +1751,19 @@ public class OriginalWorldLoader {
 
     private static int sectorCenter(float v) {
         return Math.floorDiv((int) Math.floor(v), 10_000) * 10_000 + 5_000;
+    }
+
+    private static int sectorCoordinate(String filename, boolean x) {
+        try {
+            int xi = filename.indexOf("_x") + 2;
+            int yi = filename.indexOf("y0z", xi);
+            int zi = yi + 3;
+            int end = filename.indexOf("_cstat", zi);
+            if (end < 0) end = filename.indexOf("_shyb", zi);
+            return Integer.parseInt(filename.substring(x ? xi : zi, x ? yi : end));
+        } catch (Exception e) {
+            return Integer.MIN_VALUE;
+        }
     }
 
     private static boolean sectorInRange(String filename, int baseX, int baseZ, int span) {
