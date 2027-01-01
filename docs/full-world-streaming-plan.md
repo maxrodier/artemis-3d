@@ -352,6 +352,46 @@ Exit criteria:
 - full-world dependency and placement information available without a full startup scan;
 - sector coordinate lookup is fast and deterministic.
 
+#### Phase 3 implementation status
+
+A first persistent index is now implemented:
+
+- `WorldIndex` builds a versioned binary metadata cache in the user cache directory (`RuntimePaths.cacheDirectory()`, defaulting to an XDG-style cache location). The repository is never used as a cache location.
+- Archive fingerprinting covers the Gothic 3 `.pak`/patch file names, sizes, and modification times. Parser/cache changes are handled by the explicit format version.
+- The cache stores normalized resource paths, source-sector coordinates, transforms, vegetation placement parameters, point-light parameters, node provenance IDs, and typed render rows for static, dynamic, low-poly terrain/water/object, border, and ocean content.
+- No mesh, image, material, or other asset payload bytes are stored. Even so, the cache remains outside the repository because the metadata is derived from Gothic 3 data.
+- Painted vegetation no longer uses embedded vegetation geometry as its identity. `G3Vegetation` mesh metadata resolves to the source xcmsh archetype, and runtime geometry is loaded from that original xcmsh stream. The embedded streams remain useful regression evidence because they are exact copies of the source streams.
+- A lazy in-memory sector lookup maps 100 m grid cells to stable row numbers for static/dynamic render rows, vegetation rows, and light rows. Backdrop rows are intentionally global/typed rather than sector-resident.
+- First-run construction takes about 1.9 seconds on the current machine and writes roughly 85 MiB. A warm indexed startup reduced the same fixed-region load from about 2.9 seconds to about 1.9 seconds; the remaining cost is geometry/material upload rather than node parsing.
+- `artemis.worldIndex=false` selects the direct node-scan fallback. `artemis.rebuildWorldIndex=true` forces regeneration. `artemis.cacheDirectory` or `ARTEMIS_CACHE_DIRECTORY` can relocate the cache.
+
+Measured indexed facts on the current patched installation:
+
+```text
+nodes:                  2390 parsed (including world-level backdrop nodes)
+render rows:           177986 total
+static/dynamic rows:   169234 sector-indexed
+backdrop rows:           8752 globally typed
+vegetation rows:      1059610 sector-indexed
+point lights:            4985 spatially indexed
+lookup build:            ~0.07 seconds, 2111 occupied sectors
+```
+
+Validation currently covered by `WorldIndexTests`:
+
+- cache path is outside the repository;
+- exact render/vegetation/light/node counts;
+- sector lookup row conservation;
+- known-sector vegetation source coordinates, position, and xcmsh archetype;
+- random-access render rows expose finite transforms and valid row types.
+
+Known Phase-3 gaps:
+
+- entity and sector bounds are not yet stored;
+- material/texture dependency closure is not yet stored;
+- the cache is flat rather than sectioned for partial file reads, though the in-memory row lookup is already sector-indexed;
+- dynamic gameplay/template semantics are outside the visual streaming scope.
+
 ### Phase 4 — sector-local rendering representation and material descriptor lifecycle
 
 The current global-by-archetype mesh-set grouping must change before streaming. Descriptor management must change with it; sector-local instances alone do not solve the fixed material-descriptor pool.

@@ -68,6 +68,8 @@ public class OriginalWorldLoader {
     private static final boolean LOAD_BACKDROP_BORDER = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropBorder", "true"));
     private static final boolean LOAD_BACKDROP_OCEAN = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropOcean", "true"));
     private static final boolean SUPPRESS_COVERED_BACKDROP_OBJECTS = Boolean.parseBoolean(System.getProperty("artemis.backdropSuppressCoveredObjects", "true"));
+    private static final boolean USE_WORLD_INDEX = Boolean.parseBoolean(System.getProperty("artemis.worldIndex", "true"));
+    private static final boolean REBUILD_WORLD_INDEX = Boolean.parseBoolean(System.getProperty("artemis.rebuildWorldIndex", "false"));
 
     private static final String[] BACKDROP_NODES = {
         "g3_world_01/world/_level/g3_world_lowpoly_01_levelmesh_01/g3_world_lowpoly_landscape_01_spg.node",
@@ -118,8 +120,9 @@ public class OriginalWorldLoader {
             AssetLocator imageLocator = new AssetLocator(vfs, ".ximg");
             AssetLocator speedTreeLocator = new AssetLocator(vfs, ".spt");
 
-            Scan scan = scanPlacements(vfs, lodMeshLocator);
-            BackdropScan backdropScan = LOAD_BACKDROP ? scanBackdrop(vfs) : new BackdropScan();
+            WorldIndex worldIndex = openWorldIndex(vfs);
+            Scan scan = scanPlacements(vfs, lodMeshLocator, meshLocator, worldIndex);
+            BackdropScan backdropScan = LOAD_BACKDROP ? scanBackdrop(vfs, worldIndex) : new BackdropScan();
             localLightData = flattenLights(scan.lights);
             System.out.println("[original] scan: nodes=" + scan.parsedNodes + "/" + scan.candidateNodes
                 + " xcmsh placements=" + scan.totalXcmshPlacements
@@ -174,17 +177,33 @@ public class OriginalWorldLoader {
 
     private static final class VegMeshData {
         final String diffuseTexture;
+        final String meshResource;
+        final int expectedVertexCount;
+        final int expectedIndexCount;
         final float[] positions;
         final float[] normals;
         final float[] uvs;
         final int[] indices;
 
-        VegMeshData(G3Vegetation.Mesh mesh) {
-            diffuseTexture = mesh.diffuseTexture();
-            positions = mesh.positions();
-            normals = mesh.normals();
-            uvs = mesh.uvs();
-            indices = mesh.indices();
+        VegMeshData(String diffuseTexture, String meshResource, int expectedVertexCount, int expectedIndexCount) {
+            this(diffuseTexture, meshResource, expectedVertexCount, expectedIndexCount, null, null, null, null);
+        }
+
+        VegMeshData(String diffuseTexture, String meshResource, Xcmsh.MeshElement element) {
+            this(diffuseTexture, meshResource, element.vertexCount(), element.indices().length,
+                element.positions(), element.normals(), element.texCoords(), element.indices());
+        }
+
+        private VegMeshData(String diffuseTexture, String meshResource, int expectedVertexCount, int expectedIndexCount,
+                float[] positions, float[] normals, float[] uvs, int[] indices) {
+            this.diffuseTexture = diffuseTexture;
+            this.meshResource = meshResource;
+            this.expectedVertexCount = expectedVertexCount;
+            this.expectedIndexCount = expectedIndexCount;
+            this.positions = positions;
+            this.normals = normals;
+            this.uvs = uvs;
+            this.indices = indices;
         }
     }
 
@@ -218,6 +237,19 @@ public class OriginalWorldLoader {
     }
 
 
+    private WorldIndex openWorldIndex(G3Vfs vfs) {
+        if (!USE_WORLD_INDEX) return null;
+        try {
+            WorldIndex index = WorldIndex.openOrBuild(vfs, DEFAULT_DATA_DIR, REBUILD_WORLD_INDEX);
+            System.out.println("[original] world index " + (index.warm() ? "warm" : "built") + ": " + index.cacheFile()
+                + " render=" + index.renderCount() + " vegetation=" + index.vegetationCount() + " lights=" + index.lightCount());
+            return index;
+        } catch (Exception e) {
+            System.out.println("[original] world index unavailable, falling back to direct node scan: " + e.getMessage());
+            return null;
+        }
+    }
+
     private static final class BackdropScan {
         static final int TERRAIN = 0;
         static final int WATER = 1;
@@ -231,7 +263,8 @@ public class OriginalWorldLoader {
         int parsedNodes, placements, skippedObjects, suppressedCoveredObjects;
     }
 
-    private BackdropScan scanBackdrop(G3Vfs vfs) throws IOException {
+    private BackdropScan scanBackdrop(G3Vfs vfs, WorldIndex worldIndex) throws IOException {
+        if (worldIndex != null) return scanBackdropFromIndex(worldIndex);
         BackdropScan scan = new BackdropScan();
         for (String nodePath : BACKDROP_NODES) {
             if (!vfs.contains(nodePath)) {
@@ -304,7 +337,8 @@ public class OriginalWorldLoader {
         return BackdropScan.TERRAIN;
     }
 
-    private Scan scanPlacements(G3Vfs vfs, AssetLocator lodMeshLocator) throws IOException {
+    private Scan scanPlacements(G3Vfs vfs, AssetLocator lodMeshLocator, AssetLocator meshLocator, WorldIndex worldIndex) throws IOException {
+        if (worldIndex != null) return scanPlacementsFromIndex(vfs, lodMeshLocator, worldIndex);
         Scan scan = new Scan();
         int baseX = sectorCenter(CENTER_X_CM);
         int baseZ = sectorCenter(CENTER_Z_CM);
@@ -318,6 +352,9 @@ public class OriginalWorldLoader {
             String filename = basename(key);
             boolean sector = filename.endsWith("_cstat.node");
             boolean dynamic = filename.endsWith("_shyb.node");
+            // The world-level oceanmesh SHyb is indexed/scanned as backdrop content;
+            // do not also treat it as an ordinary dynamic sector layer.
+            if (LOAD_BACKDROP && key.endsWith("g3_world_oceanmeshes_01/g3_world_oceanmeshes_01_shyb.node")) continue;
             if (!sector && !dynamic) continue;
             scan.candidateNodes++;
             boolean detailSector = !sector || sectorInRange(filename, baseX, baseZ, sectorSpan);
@@ -349,7 +386,7 @@ public class OriginalWorldLoader {
             for (G3Node.Entity entity : node.entities()) {
                 if (entity.enabled()) scanLight(scan, entity);
                 if (!entity.enabled() || !entity.renderingEnabled()) continue;
-                if (detailSector && LOAD_VEGETATION) scanVegetation(scan, node, entity);
+                if (detailSector && LOAD_VEGETATION) scanVegetation(scan, node, entity, meshLocator);
                 String resource = entity.renderResource();
                 if (resource == null || resource.isEmpty()) continue;
                 String lowerResource = resource.toLowerCase(Locale.ROOT).replace('\\', '/');
@@ -426,6 +463,180 @@ public class OriginalWorldLoader {
         return scan;
     }
 
+    private Scan scanPlacementsFromIndex(G3Vfs vfs, AssetLocator lodMeshLocator, WorldIndex index) {
+        Scan scan = new Scan();
+        scan.candidateNodes = index.candidateNodes();
+        scan.parsedNodes = index.parsedNodes();
+        int baseX = sectorCenter(CENTER_X_CM);
+        int baseZ = sectorCenter(CENTER_Z_CM);
+        int sectorSpan = RADIUS_SECTORS * 10_000;
+        float dynamicRange = (RADIUS_SECTORS + 0.75f) * 10_000f;
+        Map<String, MeshLodInfo> xlmshCache = new HashMap<>();
+
+        WorldIndex.LightCursor lights = index.lightRecords();
+        while (lights.next()) {
+            float[] v = lights.values;
+            float radius = Math.max(1f, v[6] / 100f);
+            float intensity = Math.max(3f, Math.min(60f, radius * radius / 4f));
+            scan.lights.add(new float[] {
+                (v[0] + v[3]) / 100f,
+                (v[2] + v[5]) / 100f,
+                (v[1] + v[4]) / 100f,
+                radius,
+                clamp01(v[7]), clamp01(v[8]), clamp01(v[9]),
+                intensity
+            });
+        }
+
+        if (LOAD_VEGETATION) {
+            WorldIndex.VegetationCursor vegetation = index.vegetationRecords();
+            while (vegetation.next()) {
+                boolean detailSector = sectorCoordinatesInRange(vegetation.sourceX, vegetation.sourceZ, baseX, baseZ, sectorSpan);
+                if (!detailSector) continue;
+                String diffuse = index.string(vegetation.diffuseId);
+                String meshResource = index.string(vegetation.meshResourceId);
+                String key = vegetationArchetypeKey(diffuse, meshResource);
+                scan.vegMeshByKey.putIfAbsent(key, new VegMeshData(
+                    diffuse, meshResource, vegetation.vertexCount, vegetation.indexCount));
+                float[] v = vegetation.values;
+                scan.instancesByVegMesh.computeIfAbsent(key, k -> new ArrayList<>())
+                    .add(vegetationRenderMatrix(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], vegetation.color));
+                scan.vegetationPlacements++;
+            }
+        }
+
+        WorldIndex.RenderCursor records = index.renderRecords();
+        while (records.next()) {
+            if (records.kind != WorldIndex.KIND_STATIC && records.kind != WorldIndex.KIND_DYNAMIC) continue;
+            boolean sector = records.kind == WorldIndex.KIND_STATIC;
+            boolean dynamic = records.kind == WorldIndex.KIND_DYNAMIC;
+            boolean detailSector = dynamic || sectorCoordinatesInRange(records.sourceX, records.sourceZ, baseX, baseZ, sectorSpan);
+            boolean landscapeSector = sector && sectorCoordinatesInRange(records.sourceX, records.sourceZ, baseX, baseZ, sectorSpan + 20_000);
+            boolean treeSector = sector && sectorCoordinatesInRange(records.sourceX, records.sourceZ, baseX, baseZ, sectorSpan + 10_000);
+            boolean oceanSector = LOAD_BACKDROP && sector && (records.flags & WorldIndex.FLAG_OUTDOOR_SYSDYN) != 0;
+            if (!detailSector && !landscapeSector && !treeSector && !oceanSector) continue;
+
+            String resource = index.string(records.resourceId);
+            if (resource == null || resource.isEmpty()) continue;
+            String lowerResource = resource.toLowerCase(Locale.ROOT).replace('\\', '/');
+            if (lowerResource.endsWith(".spt")) {
+                if ((!detailSector && !treeSector) || !LOAD_SPEEDTREES) continue;
+                scan.speedTreePlacements++;
+                float dx = records.worldX() - CENTER_X_CM;
+                float dz = records.worldZ() - CENTER_Z_CM;
+                if (Math.max(Math.abs(dx), Math.abs(dz)) > dynamicRange) continue;
+                float[] renderMatrix = G3Transforms.instanceMatrix(records.matrix12());
+                String treeKey = meshKey(resource);
+                scan.instancesByTree.computeIfAbsent(treeKey, k -> new ArrayList<>()).add(renderMatrix);
+                scan.resourceByTreeKey.putIfAbsent(treeKey, resource);
+                scan.treePlacementDump.add(basename(resource).toLowerCase(Locale.ROOT)
+                    + "\t" + records.worldX() + "\t" + records.worldY() + "\t" + records.worldZ());
+                continue;
+            }
+            String placedResource = resource;
+            MeshLodInfo lodInfo = null;
+            boolean lodDescriptor = lowerResource.endsWith(".xlmsh");
+            if (lodDescriptor) {
+                if (!xlmshCache.containsKey(lowerResource)) {
+                    MeshLodInfo parsed = null;
+                    String lodPath = lodMeshLocator.find(resource);
+                    try {
+                        if (lodPath != null) {
+                            Xlmsh lodMesh = Xlmsh.parse(vfs.read(lodPath));
+                            if (!lodMesh.lodResources().isEmpty()) {
+                                parsed = new MeshLodInfo(lodMesh.lodResources(), lodMesh.lodScale(), lodMesh.boundingBox());
+                            }
+                        }
+                    } catch (Exception e) {
+                        System.out.println("[original] xlmsh parse failed " + resource + ": " + e.getMessage());
+                    }
+                    xlmshCache.put(lowerResource, parsed);
+                }
+                lodInfo = xlmshCache.get(lowerResource);
+                if (lodInfo == null) continue;
+                resource = lodInfo.resources.get(0);
+                lowerResource = resource.toLowerCase(Locale.ROOT).replace('\\', '/');
+            }
+            if (!lowerResource.endsWith(".xcmsh")) {
+                scan.otherResourcePlacements++;
+                continue;
+            }
+            boolean landscape = lowerResource.contains("_landscape_cell_");
+            boolean globalOcean = oceanSector && lowerResource.contains("world_oceanmesh");
+            if (!detailSector) {
+                boolean includeLandscape = landscape && landscapeSector;
+                if (!includeLandscape && !globalOcean) continue;
+            }
+            if (globalOcean && !detailSector) scan.globalOceanPlacements++;
+            if (dynamic) {
+                float dx = records.worldX() - CENTER_X_CM;
+                float dz = records.worldZ() - CENTER_Z_CM;
+                if (Math.max(Math.abs(dx), Math.abs(dz)) > dynamicRange) continue;
+            }
+
+            float[] renderMatrix = G3Transforms.worldBakedMatrix(records.matrix12());
+            if (lodInfo == null) lodInfo = MeshLodInfo.single(resource);
+            String meshKey = (lodDescriptor ? "xlmsh:" + meshKey(placedResource) : "xcmsh:" + meshKey(resource));
+            scan.instancesByMesh.computeIfAbsent(meshKey, k -> new ArrayList<>()).add(renderMatrix);
+            scan.lodInfoByMeshKey.putIfAbsent(meshKey, lodInfo);
+            scan.totalXcmshPlacements++;
+        }
+        return scan;
+    }
+
+    private BackdropScan scanBackdropFromIndex(WorldIndex index) {
+        BackdropScan scan = new BackdropScan();
+        java.util.Set<Integer> nodes = new java.util.HashSet<>();
+        WorldIndex.RenderCursor records = index.renderRecords();
+        while (records.next()) {
+            int type = switch (records.kind) {
+                case WorldIndex.KIND_BACKDROP_TERRAIN -> BackdropScan.TERRAIN;
+                case WorldIndex.KIND_BACKDROP_WATER -> BackdropScan.WATER;
+                case WorldIndex.KIND_BACKDROP_OBJECT -> BackdropScan.OBJECT;
+                case WorldIndex.KIND_BACKDROP_BORDER -> BackdropScan.BORDER;
+                case WorldIndex.KIND_BACKDROP_OCEAN -> BackdropScan.OCEAN;
+                default -> -1;
+            };
+            if (type < 0) continue;
+            nodes.add(records.nodeId);
+            boolean enabled = switch (type) {
+                case BackdropScan.TERRAIN -> LOAD_BACKDROP_TERRAIN;
+                case BackdropScan.WATER -> LOAD_BACKDROP_WATER;
+                case BackdropScan.OBJECT -> LOAD_BACKDROP_OBJECTS;
+                case BackdropScan.BORDER -> LOAD_BACKDROP_BORDER;
+                case BackdropScan.OCEAN -> LOAD_BACKDROP_OCEAN;
+                default -> true;
+            };
+            if (!enabled) {
+                scan.skippedObjects++;
+                continue;
+            }
+            if (type == BackdropScan.OBJECT && SUPPRESS_COVERED_BACKDROP_OBJECTS && insideDetailCoverage(records.worldX(), records.worldZ())) {
+                scan.suppressedCoveredObjects++;
+                continue;
+            }
+            float[] renderMatrix = G3Transforms.worldBakedMatrix(records.matrix12());
+            if (type == BackdropScan.WATER) renderMatrix[14] -= 0.05f;
+            String resource = index.string(records.resourceId);
+            String key = type + ":" + meshKey(resource);
+            scan.instancesByMesh.computeIfAbsent(key, k -> new ArrayList<>()).add(renderMatrix);
+            scan.resourceByMeshKey.putIfAbsent(key, resource);
+            scan.typeByMeshKey.putIfAbsent(key, type);
+            scan.placements++;
+        }
+        scan.parsedNodes = nodes.size();
+        System.out.println("[original] backdrop scan: nodes=" + scan.parsedNodes + "/" + BACKDROP_NODES.length
+            + " placements=" + scan.placements + " uniqueMeshes=" + scan.instancesByMesh.size()
+            + " skippedObjects=" + scan.skippedObjects + " suppressedCoveredObjects=" + scan.suppressedCoveredObjects
+            + " index=true");
+        return scan;
+    }
+
+    private static boolean sectorCoordinatesInRange(int x, int z, int baseX, int baseZ, int span) {
+        if (x == Integer.MIN_VALUE || z == Integer.MIN_VALUE) return false;
+        return Math.max(Math.abs(x - baseX), Math.abs(z - baseZ)) <= span;
+    }
+
     private static void scanLight(Scan scan, G3Node.Entity entity) {
         G3Node.PropertySet light = entity.propertySet("eCStaticPointLight_PS");
         if (light == null) return;
@@ -454,19 +665,26 @@ public class OriginalWorldLoader {
         return flattened;
     }
 
-    private void scanVegetation(Scan scan, G3Node node, G3Node.Entity entity) {
+    static String vegetationArchetypeKey(String diffuseTexture, String meshResource) {
+        return diffuseTexture.toLowerCase(Locale.ROOT) + "|" + meshResource.toLowerCase(Locale.ROOT);
+    }
+
+    private void scanVegetation(Scan scan, G3Node node, G3Node.Entity entity, AssetLocator meshLocator) {
         for (G3Node.PropertySet propertySet : entity.propertySets()) {
             if (!"eCVegetation_PS".equals(propertySet.className()) || propertySet.classPayload() == null) continue;
             try {
                 G3Vegetation vegetation = G3Vegetation.parse(propertySet.classPayload(), node.stringtable());
                 Map<Integer, String> meshKeys = new HashMap<>();
                 for (G3Vegetation.Mesh mesh : vegetation.meshes()) {
-                    // Embedded vegetation meshes repeat verbatim in every sector. A
-                    // content key deduplicates them without rebaking or altering the
-                    // original vertex/index streams.
-                    String key = mesh.diffuseTexture() + "|" + mesh.vertexCount() + "|" + mesh.indices().length
-                        + "|" + Arrays.hashCode(mesh.positions()) + "|" + Arrays.hashCode(mesh.indices());
-                    scan.vegMeshByKey.putIfAbsent(key, new VegMeshData(mesh));
+                    // Embedded vegetation meshes are exact copies of their source xcmsh
+                    // streams. Use the source mesh as the durable archetype identity so
+                    // the persistent world index does not need to store geometry payloads.
+                    String meshResource = meshLocator.find(mesh.meshFilePath());
+                    if (meshResource == null) continue;
+                    String diffuseTexture = String.valueOf(mesh.diffuseTexture());
+                    String key = vegetationArchetypeKey(diffuseTexture, meshResource);
+                    scan.vegMeshByKey.putIfAbsent(key, new VegMeshData(
+                        diffuseTexture, meshResource, mesh.vertexCount(), mesh.indices().length));
                     meshKeys.put((mesh.type() << 16) | mesh.index(), key);
                 }
                 for (G3Vegetation.Placement placement : vegetation.placements()) {
@@ -484,22 +702,30 @@ public class OriginalWorldLoader {
     }
 
     private static float[] vegetationRenderMatrix(G3Vegetation.Placement placement) {
-        float[] g3 = vegetationMatrix(placement);
+        return vegetationRenderMatrix(placement.x(), placement.y(), placement.z(),
+            placement.qx(), placement.qy(), placement.qz(), placement.qw(),
+            placement.scaleWidth(), placement.scaleHeight(), placement.colorArgb());
+    }
+
+    private static float[] vegetationRenderMatrix(float px, float py, float pz,
+            float qx, float qy, float qz, float qw, float scaleWidth, float scaleHeight, int colorArgb) {
+        float[] g3 = vegetationMatrix(px, py, pz, qx, qy, qz, qw, scaleWidth, scaleHeight);
         float[] render = G3Transforms.worldBakedMatrix(g3);
         // Painted-grass instances have no LOD crossfade. Use the three always-zero
         // affine bottom-row slots to carry the authored RGB tint to the shader; the
         // vertex stage restores them to zero before transforming geometry.
-        render[3] = placement.colorRed();
-        render[7] = placement.colorGreen();
-        render[11] = placement.colorBlue();
+        render[3] = ((colorArgb >>> 16) & 0xff) / 255f;
+        render[7] = ((colorArgb >>> 8) & 0xff) / 255f;
+        render[11] = (colorArgb & 0xff) / 255f;
         return render;
     }
 
-    private static float[] vegetationMatrix(G3Vegetation.Placement placement) {
-        float x = placement.qx(), y = placement.qy(), z = placement.qz(), w = placement.qw();
+    private static float[] vegetationMatrix(float px, float py, float pz,
+            float qx, float qy, float qz, float qw, float scaleWidth, float scaleHeight) {
+        float x = qx, y = qy, z = qz, w = qw;
         float length = (float)Math.sqrt(x*x + y*y + z*z + w*w);
         if (length > 0f) { x /= length; y /= length; z /= length; w /= length; }
-        float sw = placement.scaleWidth(), sh = placement.scaleHeight();
+        float sw = scaleWidth, sh = scaleHeight;
         return new float[] {
             (1f - 2f * (z*z + y*y)) * sw,
             (2f * x*y + 2f * z*w) * sw,
@@ -510,7 +736,7 @@ public class OriginalWorldLoader {
             (2f * x*z + 2f * y*w) * sw,
             (2f * y*z - 2f * x*w) * sw,
             (1f - 2f * (x*x + y*y)) * sw,
-            placement.x(), placement.y(), placement.z()
+            px, py, pz
         };
     }
 
@@ -650,7 +876,20 @@ public class OriginalWorldLoader {
         for (Map.Entry<String, VegMeshData> entry : scan.vegMeshByKey.entrySet()) {
             if (!scan.instancesByVegMesh.containsKey(entry.getKey())) continue;
             try {
-                GpuMesh gpuMesh = uploadVegetationMesh(entry.getValue());
+                VegMeshData archetype = entry.getValue();
+                String meshPath = meshLocator.find(archetype.meshResource);
+                if (meshPath == null) throw new IOException("source xcmsh not found: " + archetype.meshResource);
+                Xcmsh sourceMesh = Xcmsh.parse(vfs.read(meshPath));
+                Xcmsh.MeshElement sourceElement = null;
+                for (Xcmsh.MeshElement element : sourceMesh.elements()) {
+                    if (element.vertexCount() == archetype.expectedVertexCount
+                        && element.indices() != null && element.indices().length == archetype.expectedIndexCount) {
+                        sourceElement = element;
+                        break;
+                    }
+                }
+                if (sourceElement == null) throw new IOException("no matching xcmsh element in " + meshPath);
+                GpuMesh gpuMesh = uploadVegetationMesh(new VegMeshData(archetype.diffuseTexture, meshPath, sourceElement));
                 if (gpuMesh != null) {
                     geometryByKey.put("veg:" + entry.getKey(), gpuMesh);
                     for (String materialName : gpuMesh.rangeMaterialName) materialNames.add(materialName);

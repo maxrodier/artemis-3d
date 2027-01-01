@@ -20,6 +20,11 @@ public final class RuntimePaths {
             defaultScreenshotDirectory());
     }
 
+    /** User cache directory for derived runtime indexes. Never inside the repository. */
+    public static Path cacheDirectory() {
+        return configuredPath("artemis.cacheDirectory", "ARTEMIS_CACHE_DIRECTORY", defaultCacheDirectory());
+    }
+
     /** Optional scripted shot specification consumed by the validation harness. */
     public static Path shotSpecFile() {
         return configuredPath("artemis.shotSpec", "ARTEMIS_SHOT_SPEC",
@@ -32,6 +37,15 @@ public final class RuntimePaths {
             value = System.getenv(environmentVariable);
         }
         return value == null || value.isBlank() ? fallback : Path.of(value);
+    }
+
+    private static Path defaultCacheDirectory() {
+        String xdgCache = System.getenv("XDG_CACHE_HOME");
+        if(xdgCache != null && !xdgCache.isBlank()) {
+            Path cache = Path.of(xdgCache);
+            if(cache.isAbsolute()) return cache.resolve("artemis-3d");
+        }
+        return Path.of(System.getProperty("user.home"), ".cache", "artemis-3d");
     }
 
     private static Path defaultScreenshotDirectory() {

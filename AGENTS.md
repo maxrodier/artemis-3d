@@ -25,6 +25,8 @@ java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-depen
   ca.artemis.game.physics.PhysicsTests
 java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
   ca.artemis.game.assets.G3PakTests
+java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
+  ca.artemis.game.world.WorldIndexTests
 ```
 
 Validation-enabled smoke run:
@@ -83,3 +85,9 @@ Do not hard-code personal paths. Route new original-data paths through the same 
 ## Temporary module strategy
 
 `artemis-vulkan-api`, `artemis-debug-core`, and `artemis-debug-http` are temporary in-repo copies. They should be extracted into standalone repositories only after the 3D renderer is validated against them. Changes to those modules must remain neutral/reusable rather than Gothic-specific.
+
+## Persistent original-world index
+
+- The visual streaming scan uses a derived metadata cache at `RuntimePaths.cacheDirectory()` (normally `~/.cache/artemis-3d`, outside the repository). It stores resource names, transforms, sectors, vegetation placement parameters, and lights — never mesh/image payloads.
+- Do not commit generated index files. Use `-Dartemis.worldIndex=false` for the direct `.node` scan fallback, `-Dartemis.rebuildWorldIndex=true` after parser/schema changes, and `artemis.cacheDirectory`/`ARTEMIS_CACHE_DIRECTORY` to relocate it.
+- Indexed startup currently checks archive names/sizes/mtimes plus a cache format version. If scanner semantics change, bump the `WorldIndex` version deliberately rather than relying on file timestamps.
