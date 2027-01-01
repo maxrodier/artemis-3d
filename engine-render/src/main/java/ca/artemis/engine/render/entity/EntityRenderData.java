@@ -202,9 +202,9 @@ public class EntityRenderData extends RenderData {
                 (float) Math.toRadians(Double.parseDouble(t[3])), (float) Math.toRadians(Double.parseDouble(t[4])), windowId);
         }
         float cx = world.getCenterX(), cy = world.getCenterY(), cz = world.getCenterZ();
-        float s = world.getWorldSize();
+        float spawnFrameExtent = Math.min(world.getWorldSize(), 300f);
         // similar framing to the Blender preview camera
-        float px = cx, py = cy - s * 0.55f, pz = cz + s * 0.30f;
+        float px = cx, py = cy - spawnFrameExtent * 0.55f, pz = cz + spawnFrameExtent * 0.30f;
         float dx = cx - px, dy = cy - py, dz = cz - pz;
         float len = (float) Math.sqrt(dx*dx + dy*dy + dz*dz);
         float yaw = (float) Math.atan2(dx, dy);

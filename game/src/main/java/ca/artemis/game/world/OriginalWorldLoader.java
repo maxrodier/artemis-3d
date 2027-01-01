@@ -58,7 +58,7 @@ public class OriginalWorldLoader {
     private static final float CENTER_X_CM = Float.parseFloat(System.getProperty("artemis.originalCenterX", "91000"));
     private static final float CENTER_Y_CM = Float.parseFloat(System.getProperty("artemis.originalCenterY", "5300"));
     private static final float CENTER_Z_CM = Float.parseFloat(System.getProperty("artemis.originalCenterZ", "-11500"));
-    private static final int RADIUS_SECTORS = Integer.getInteger("artemis.originalRadiusSectors", 1);
+    private static final int RADIUS_SECTORS = configuredRadiusSectors();
     private static final boolean LOAD_VEGETATION = Boolean.parseBoolean(System.getProperty("artemis.originalVegetation", "true"));
     private static final boolean LOAD_SPEEDTREES = Boolean.parseBoolean(System.getProperty("artemis.originalSpeedTrees", "true"));
     private static final boolean LOAD_BACKDROP = Boolean.parseBoolean(System.getProperty("artemis.originalBackdrop", "true"));
@@ -91,6 +91,12 @@ public class OriginalWorldLoader {
     public float worldSize = 1000f;
     public int totalInstances;
     public VulkanSampler sampler;
+
+    private static int configuredRadiusSectors() {
+        String configured = System.getProperty("artemis.originalRadiusSectors");
+        if(configured != null) return Integer.parseInt(configured);
+        return Boolean.parseBoolean(System.getProperty("artemis.fullWorld", "false")) ? 40 : 1;
+    }
 
     public OriginalWorldLoader(VulkanDevice device, VulkanMemoryAllocator allocator, GpuUploader uploader,
             WorldTextures textures, WorldMaterials mats, List<MeshSet> meshSets) {

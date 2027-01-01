@@ -59,6 +59,7 @@ public class OriginalWorld implements RenderWorld {
         world.worldSize = world.loader.worldSize;
         world.sampler = world.loader.sampler;
         world.renderer.allocateStreams(world.totalInstances);
+        System.out.println(allocator.formatStatistics("world assets after load"));
         return world;
     }
 

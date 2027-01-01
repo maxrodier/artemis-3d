@@ -49,6 +49,31 @@ public class VulkanMemoryAllocator extends NativeResource {
         return handle;
     }
 
+    /**
+     * Returns a point-in-time snapshot of total VMA memory use.
+     * <p>
+     * This is a lightweight diagnostic query, not a synchronization or lifetime mechanism.
+     *
+     * @param label diagnostic label included in the formatted line
+     * @return formatted allocation statistics
+     */
+    public String formatStatistics(String label) {
+        requireOpen();
+        try(MemoryStack stack = MemoryStack.stackPush()) {
+            VmaTotalStatistics statistics = VmaTotalStatistics.calloc(stack);
+            Vma.vmaCalculateStatistics(handle, statistics);
+            var total = statistics.total().statistics();
+            return String.format(
+                "[vulkan memory] %s: allocations=%d bytes=%d blocks=%d blockBytes=%d",
+                label,
+                total.allocationCount(),
+                total.allocationBytes(),
+                total.blockCount(),
+                total.blockBytes()
+            );
+        }
+    }
+
     private void reportLiveAllocations() {
         try(MemoryStack stack = MemoryStack.stackPush()) {
             VmaTotalStatistics statistics = VmaTotalStatistics.calloc(stack);
