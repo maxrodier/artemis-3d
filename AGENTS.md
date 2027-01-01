@@ -49,7 +49,7 @@ For both smoke runs, inspect output for `[vulkan ` validation lines; the expecte
 
 The original game installation is configured by `-Dartemis.gothic3.install` or `ARTEMIS_GOTHIC3_INSTALL`. The path may be either the installation directory containing `Data/` or the `Data` directory itself. Defaults are the standard Linux Steam install locations under the current user's home directory.
 
-Do not hard-code personal paths. Route new original-data paths through the same configuration.
+Do not hard-code personal paths. Route new original-data paths through the same configuration. Capture, screenshot, shot-spec, RenderDoc-library, and tool paths must likewise be configurable; shared runtime capture locations are centralized in `ca.artemis.game.RuntimePaths`.
 
 ## Vulkan/threading rules specific to this tree
 

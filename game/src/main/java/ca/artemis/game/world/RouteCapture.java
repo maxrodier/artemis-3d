@@ -84,7 +84,7 @@ public class RouteCapture {
         }
         if(keys.isEmpty()) throw new IOException("route has no keyframes");
 
-        this.outDir = Path.of(System.getProperty("artemis.captureOutput", "/tmp/artemis-capture"));
+        this.outDir = ca.artemis.game.RuntimePaths.captureOutputDirectory();
         Files.createDirectories(outDir);
         writeSettings(routeFile);
         this.cameraFrames = new PrintWriter(Files.newBufferedWriter(outDir.resolve("camera-frames.tsv")));

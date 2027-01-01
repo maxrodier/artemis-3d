@@ -1,11 +1,21 @@
 #!/bin/bash
-# Offline shader compilation: GLSL -> SPIR-V using the Vulkan SDK glslangValidator.
-# Run after editing any shader in game/src/main/resources/shaders or engine-render/src/main/resources/shaders.
-# Output (.spv) is written next to the source and packaged into the jar; the runtime
-# loads .spv directly and only falls back to runtime shaderc compilation if missing.
+# Optional offline shader compilation: GLSL -> SPIR-V using glslangValidator.
+# The runtime compiles shaders through shaderc, so these .spv files are only a
+# local convenience/inspection artifact and are not required for normal builds.
 set -e
-GLSLANG=/var/home/maxime/Apps/vulkan-1.4.363.1/x86_64/bin/glslangValidator
-[ -x "$GLSLANG" ] || GLSLANG=$(command -v glslangValidator) || { echo "glslangValidator not found"; exit 1; }
+
+if [ -n "${GLSLANG_VALIDATOR:-}" ]; then
+    GLSLANG=$GLSLANG_VALIDATOR
+elif [ -n "${VULKAN_SDK:-}" ] && [ -x "$VULKAN_SDK/bin/glslangValidator" ]; then
+    GLSLANG=$VULKAN_SDK/bin/glslangValidator
+else
+    GLSLANG=$(command -v glslangValidator || true)
+fi
+
+if [ -z "$GLSLANG" ] || [ ! -x "$GLSLANG" ]; then
+    echo "glslangValidator not found; set GLSLANG_VALIDATOR or VULKAN_SDK, or add it to PATH" >&2
+    exit 1
+fi
 
 cd "$(dirname "$0")"
 count=0

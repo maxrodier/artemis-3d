@@ -29,7 +29,7 @@ public class TreePreview {
     /** @return process exit code, or -1 if the species was not found. */
     public static int runHeadless() {
         String species = System.getProperty("artemis.treePreview");
-        String outDir = System.getProperty("artemis.captureOutput", "/tmp/artemis-capture");
+        Path outDir = RuntimePaths.captureOutputDirectory();
         long seed = Long.parseLong(System.getProperty("artemis.treeSeed", "1200"));
         Path dataDir = ca.artemis.game.world.OriginalWorldLoader.DEFAULT_DATA_DIR;
         try(G3Vfs vfs = G3Vfs.open(dataDir, List.of("Speedtrees"))) {
@@ -53,8 +53,8 @@ public class TreePreview {
                 return exactHierarchyProbe(species, sptBytes, seed);
             }
             SptRuntimeTree.Built tree = SptRuntimeTree.build(sptBytes, seed);
-            Files.createDirectories(Path.of(outDir));
-            try(PrintWriter w = new PrintWriter(Files.newBufferedWriter(Path.of(outDir).resolve("tree-counts.tsv")))) {
+            Files.createDirectories(outDir);
+            try(PrintWriter w = new PrintWriter(Files.newBufferedWriter(outDir.resolve("tree-counts.tsv")))) {
                 w.println("species\tpart\tvertices\ttriangles");
                 dump(w, species, "bark", tree.bark);
                 dump(w, species, "leaves", tree.leaves);
@@ -94,9 +94,9 @@ public class TreePreview {
             }
             // branch spine dump for oracle comparison: one row per branch section point
             if(System.getProperty("artemis.treeDumpSpines") != null) {
-                Files.createDirectories(Path.of(System.getProperty("artemis.captureOutput", "/tmp/artemis-capture")));
+                Files.createDirectories(RuntimePaths.captureOutputDirectory());
                 try(PrintWriter w = new PrintWriter(Files.newBufferedWriter(
-                        Path.of(System.getProperty("artemis.captureOutput", "/tmp/artemis-capture")).resolve("spines.tsv")))) {
+                        RuntimePaths.captureOutputDirectory().resolve("spines.tsv")))) {
                     w.println("branch\tlevel\tparent\tsection\tx\ty\tz\tlen\tx100\tweight\tradius\tdir\tframe");
                     for(int bi = 0; bi < h.branches.size(); bi++) {
                         ca.artemis.game.world.speedtree.SptExactGen.Branch b = h.branches.get(bi);
@@ -164,10 +164,10 @@ public class TreePreview {
                 System.out.println("[tree-lod] " + ml + " bark=" + lm.bark.triangles() + " fronds=" + lm.fronds.triangles()
                     + " leaves=" + lm.leaves.triangles() + " total=" + (lm.bark.triangles() + lm.fronds.triangles() + lm.leaves.triangles()));
             }
-            Files.createDirectories(Path.of(System.getProperty("artemis.captureOutput", "/tmp/artemis-capture")));
-            Files.write(Path.of(System.getProperty("artemis.captureOutput", "/tmp/artemis-capture")).resolve("leafshades.txt"),
+            Files.createDirectories(RuntimePaths.captureOutputDirectory());
+            Files.write(RuntimePaths.captureOutputDirectory().resolve("leafshades.txt"),
                 h.leaves.stream().map(l -> Integer.toString(Math.round(l.shade * 255f))).toList());
-            try(PrintWriter ow = new PrintWriter(Files.newBufferedWriter(Path.of(System.getProperty("artemis.captureOutput", "/tmp/artemis-capture")).resolve("exactmesh.obj")))) {
+            try(PrintWriter ow = new PrintWriter(Files.newBufferedWriter(RuntimePaths.captureOutputDirectory().resolve("exactmesh.obj")))) {
                 String[] names = {"bark", "fronds", "leaves"};
                 ca.artemis.game.world.speedtree.SptExactMesh.Part[] parts = {exactMesh.bark, exactMesh.fronds, exactMesh.leaves};
                 int voff = 1;

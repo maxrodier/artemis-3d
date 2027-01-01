@@ -105,8 +105,14 @@ public class GameManager implements AutoCloseable {
                     totalFrames++;
 
                     if(engine.getKeyboard().isKeyPressed(GLFW.GLFW_KEY_F12)) {
-                        new java.io.File("/tmp/artemis_user_shots").mkdirs();
-                        Screenshot.captureWorld(engine.getContext(), renderingEngine, "/tmp/artemis_user_shots/shot_" + System.currentTimeMillis() + ".png");
+                        try {
+                            Path screenshotDirectory = RuntimePaths.screenshotDirectory();
+                            Files.createDirectories(screenshotDirectory);
+                            Screenshot.captureWorld(engine.getContext(), renderingEngine,
+                                screenshotDirectory.resolve("shot_" + System.currentTimeMillis() + ".png").toString());
+                        } catch(Exception e) {
+                            System.out.println("[screenshot] unable to create screenshot directory: " + e.getMessage());
+                        }
                     }
                     String autoShot = System.getProperty("autoscreenshot");
                     if(autoShot != null && totalFrames == autoShotFrames) {
@@ -166,7 +172,9 @@ public class GameManager implements AutoCloseable {
     }
 
     /**
-     * Scripted validation captures. /tmp/artemis_shots.txt lines:
+     * Scripted validation captures. The spec file defaults to
+     * <java.io.tmpdir>/artemis_shots.txt and can be redirected with
+     * artemis.shotSpec or ARTEMIS_SHOT_SPEC. Lines:
      *   frame,x,y,z,yawDeg,pitchDeg,outpath
      * At the given frame the camera teleports; the capture happens 2 frames later.
      */
@@ -174,7 +182,7 @@ public class GameManager implements AutoCloseable {
         if (shotQueue == null) {
             shotQueue = new ArrayList<>();
             try {
-                Path f = Path.of("/tmp/artemis_shots.txt");
+                Path f = RuntimePaths.shotSpecFile();
                 if (Files.exists(f)) {
                     for (String line : Files.readAllLines(f)) {
                         line = line.trim();

@@ -117,6 +117,21 @@ The original-world loader currently loads a configurable region rather than stre
 
 Coordinates are original Gothic 3 centimetre units.
 
+## Capture and diagnostic output paths
+
+Route captures and headless validation dumps use `--output`, `-Dartemis.captureOutput`, or `ARTEMIS_CAPTURE_OUTPUT`. Their fallback is `<java.io.tmpdir>/artemis-capture`.
+
+Interactive F12 screenshots are user artifacts rather than temporary validation output. They default to `$XDG_PICTURES_DIR/artemis-3d` when that variable is an absolute path, otherwise `~/Pictures/artemis-3d`. Override them with:
+
+```bash
+-Dartemis.screenshotDirectory=/path/to/screenshots
+```
+
+or `ARTEMIS_SCREENSHOT_DIRECTORY`.
+
+The scripted shot harness reads `<java.io.tmpdir>/artemis_shots.txt` unless redirected with `-Dartemis.shotSpec` or `ARTEMIS_SHOT_SPEC`.
+
+RenderDoc frame triggering is optional. Use `-Dartemis.renderdoc=<frame>` and either make `librenderdoc` resolvable through the platform/Java library path or provide an exact library with `-Dartemis.renderdoc.library=/path/to/librenderdoc.so` / `ARTEMIS_RENDERDOC_LIBRARY`.
 
 ## Oracle comparison tooling
 

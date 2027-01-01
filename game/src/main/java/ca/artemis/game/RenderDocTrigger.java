@@ -14,6 +14,8 @@ import java.lang.invoke.MethodHandle;
  * Requires the game to be launched under renderdoc injection, e.g.:
  *   renderdoccmd capture -w -c /tmp/cap -- java -Dartemis.renderdoc=160 -jar game.jar
  * Captures land next to the -c template with the frame number appended.
+ * The in-application library is resolved through artemis.renderdoc.library /
+ * ARTEMIS_RENDERDOC_LIBRARY when set, otherwise through the platform library path.
  */
 public class RenderDocTrigger {
 
@@ -26,7 +28,7 @@ public class RenderDocTrigger {
         if (prop != null) {
             try {
                 triggerFrame = Integer.parseInt(prop);
-                System.load("/home/maxime/Apps/renderdoc/lib/librenderdoc.so");
+                loadRenderDocLibrary();
                 Linker linker = Linker.nativeLinker();
                 SymbolLookup lookup = SymbolLookup.loaderLookup();
                 MemorySegment getApiSym = lookup.find("RENDERDOC_GetAPI").orElseThrow();
@@ -47,6 +49,22 @@ public class RenderDocTrigger {
             } catch (Throwable t) {
                 System.out.println("[renderdoc] init failed: " + t);
             }
+        }
+    }
+
+    private static void loadRenderDocLibrary() {
+        String library = System.getProperty("artemis.renderdoc.library");
+        if(library == null || library.isBlank()) {
+            library = System.getenv("ARTEMIS_RENDERDOC_LIBRARY");
+        }
+        try {
+            if(library != null && !library.isBlank()) {
+                System.load(library);
+            } else {
+                System.loadLibrary("renderdoc");
+            }
+        } catch(UnsatisfiedLinkError e) {
+            System.out.println("[renderdoc] library load did not resolve; trying already-injected copy");
         }
     }
 
