@@ -290,6 +290,40 @@ Exit criteria:
 - overlap behavior documented and validated;
 - backdrop distances use the Phase-1 visibility configuration rather than region radius.
 
+#### Phase 2 implementation status
+
+A first backdrop implementation is now in the tree:
+
+- the four relevant world-level nodes are scanned: low-poly landscape `SpG`, low-poly static-object `SPat`, world-border `SpG`, and oceanmesh `SHyb`;
+- low-poly terrain, low-poly water, low-poly large objects, border geometry, and world ocean meshes are resolved through the original xcmsh/xshmat/ximg path;
+- `worldBakedMatrix` is used for all of these placements. Direct mesh inspection supports the terrain hypothesis: low-poly terrain vertices are already in absolute world coordinates, while low-poly water tiles are local quad geometry placed by their entity transforms;
+- 41 ordinary coastal `CStat` oceanmesh placements are included globally rather than only in the detail radius. This is a temporary scan-time decision because those shaped 150 m sector tiles are part of the continuous coastline;
+- low-poly terrain is suppressed per fragment inside the high-detail landscape coverage square. Entirely covered terrain tiles are skipped on the CPU;
+- low-poly object placements whose centers lie inside the high-detail static coverage square are suppressed. This is intentionally conservative but approximate because object bounds are not yet part of the scan index;
+- backdrop mesh sets are excluded from sun-shadow caster collection;
+- coarse low-poly water is lowered 5 cm below the coplanar detailed ocean surface as a temporary overlap-avoidance measure;
+- ocean/deep-water meshes use a more opaque deep-water approximation than shallow rivers. This is a visual stopgap, not the original reflection/refraction/depth-absorption model.
+
+Measured patched-archive facts now regression-tested in `G3PakTests`:
+
+```text
+low-poly landscape SpG:  351 entities, 349 mesh entities
+low-poly object SPat:   8386 entities, 8386 mesh entities
+world-border SpG:          3 entities,   1 mesh entity
+low-poly tile 089:       2660 vertices, 2383 triangles,
+                         world-baked x 90000..120000 cm, z -30000..0 cm
+low-poly water tile 010:    4 vertices, local +/-25000 cm quad,
+                         eCShaderWater material
+```
+
+Known Phase-2 gaps before this milestone can be called complete:
+
+- water remains a first-order approximation: no scene reflection/refraction, depth absorption, sea swell, foam, sea-shelter mask, or sky-sea continuation past the world edge;
+- the world-border mesh currently resolves to a masked material whose `G3_Misc_Fullalpha_01` texture has zero alpha in the compressed payload, so it renders invisible. Whether that is authored intent, an alpha semantic inversion, or a decoder/material-graph gap remains unresolved;
+- terrain overlap suppression uses a square coverage approximation. Sector-aware streaming should replace it with exact active-sector/cell coverage;
+- object overlap suppression uses entity centers until object bounds are available in the persistent index;
+- scanning all sector nodes merely to find global ocean tiles and lights is temporary. Phase 3 exists precisely to remove that startup cost.
+
 ### Phase 3 — persistent full-world sector index
 
 Tasks:
@@ -573,7 +607,7 @@ Do not begin by raising `artemis.originalRadiusSectors` to cover the whole map. 
 ## Open questions
 
 - What is the exact original activation/culling relationship between high-detail landscape cells and the low-poly world backdrop?
-- Does empirical inspection confirm the expected `worldBakedMatrix` convention for low-poly `SpG` geometry?
+- `worldBakedMatrix` is now validated for low-poly terrain placement in ordinary views, but object/water edge cases still need wider oracle comparison.
 - What are the precise roles of `.sec`, `.lrent`, `.lrgeo`, and their `.dat` companions in original streaming? The renderer may not need all of them for visual streaming, but they may contain authoritative sector/dependency metadata.
 - Are dynamic `SHyb` layers strictly sector-grid-aligned, or do they need layer-level rather than sector-level residency?
 - What memory budgets should be the defaults on the target development machine, using VMA measurements rather than estimates?

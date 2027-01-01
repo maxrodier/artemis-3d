@@ -20,6 +20,8 @@ public class MeshSet {
     int instanceCount;
     boolean hasOpaque;
     boolean hasBlend;
+    boolean backdrop;             // low-detail world backdrop; excluded from sun-shadow caster collection
+    int graphModeBits;            // mesh-set-local shader bits ORed into each material graph mode
     int[] cellFirst;           // cell table: instances [first, first+count) are cell-contiguous
     int[] cellCount;
     float[] cellSphere;        // per cell: center xyz + radius (conservative, from AABB)

@@ -45,8 +45,10 @@ layout(location = 3) out vec4 vColor;
 layout(location = 4) flat out float vGrassFade;
 layout(location = 5) flat out float vFade;
 layout(location = 6) flat out vec3 vInstanceTint;
+layout(location = 7) flat out vec3 vBackdropClip;
 
 void main() {
+    vBackdropClip = vec3(0.0);
     mat4 im = mat4(inInst0, inInst1, inInst2, inInst3);
 
     mat4 skin =

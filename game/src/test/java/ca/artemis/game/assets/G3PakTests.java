@@ -282,6 +282,47 @@ public class G3PakTests {
             check("compiled node mesh count", compiled.meshEntityCount() == 177, "meshes " + compiled.meshEntityCount());
             check("compiled node parses to end", compiled.endOffset() == compiledBytes.length,
                 "end " + compiled.endOffset() + " length " + compiledBytes.length);
+
+            G3Node lowpoly = G3Node.parse(projectNodes.read(
+                "G3_World_01/World/_Level/G3_World_Lowpoly_01_Levelmesh_01/G3_World_Lowpoly_Landscape_01_SpG.node"));
+            check("lowpoly world node entity count", lowpoly.entities().size() == 351,
+                "entities " + lowpoly.entities().size());
+            check("lowpoly world mesh count", lowpoly.meshEntityCount() == 349,
+                "meshes " + lowpoly.meshEntityCount());
+
+            G3Node lowpolyObjects = G3Node.parse(projectNodes.read(
+                "G3_World_01/World/_Level/G3_World_Lowpoly_01_Levelmesh_01/G3_World_Lowpoly_01_Levelmesh_01_SPat.node"));
+            check("lowpoly object node entity count", lowpolyObjects.entities().size() == 8386,
+                "entities " + lowpolyObjects.entities().size());
+            check("lowpoly object mesh count", lowpolyObjects.meshEntityCount() == 8386,
+                "meshes " + lowpolyObjects.meshEntityCount());
+
+            G3Node border = G3Node.parse(projectNodes.read(
+                "G3_World_01/World/_Level/G3_World_Oceanmeshes_01/G3_World_Border_01_SpG.node"));
+            check("world border node shape", border.entities().size() == 3 && border.meshEntityCount() == 1,
+                "entities " + border.entities().size() + " meshes " + border.meshEntityCount());
+
+            try (G3Vfs compiledMeshes = G3Vfs.open(data, java.util.List.of("_compiledMesh"))) {
+                Xcmsh tile = Xcmsh.parse(compiledMeshes.read(
+                    "g3_world_lowpoly_landscape_01/g3_world_landscape_lowpoly_089.xcmsh"));
+                check("lowpoly terrain tile vertex count", tile.vertexCount() == 2660,
+                    "vertices " + tile.vertexCount());
+                check("lowpoly terrain tile triangle count", tile.triangleCount() == 2383,
+                    "triangles " + tile.triangleCount());
+                float[] tileBounds = tile.elements().get(0).boundingBox();
+                check("lowpoly terrain tile world-baked bounds", Math.abs(tileBounds[0] - 90000f) < 0.1f
+                    && Math.abs(tileBounds[2] + 30000f) < 0.1f && Math.abs(tileBounds[3] - 120000f) < 0.1f,
+                    tileBounds[0] + "," + tileBounds[2] + ".." + tileBounds[3]);
+
+                Xcmsh water = Xcmsh.parse(compiledMeshes.read(
+                    "g3_world_lowpoly_landscape_01/g3_world_landscape_water_lowpoly_010.xcmsh"));
+                float[] waterBounds = water.elements().get(0).boundingBox();
+                check("lowpoly water tile is local geometry", water.vertexCount() == 4
+                    && Math.abs(waterBounds[0] + 25000f) < 0.1f && Math.abs(waterBounds[3] - 25000f) < 0.1f,
+                    "vertices " + water.vertexCount() + " x " + waterBounds[0] + ".." + waterBounds[3]);
+                check("lowpoly water material", "G3_Myrtana_Water_River_LOWPOLY_01_A.xshmat"
+                    .equals(water.elements().get(0).materialName()), water.elements().get(0).materialName());
+            }
         }
 
         try (G3Vfs materials = G3Vfs.open(data, java.util.List.of("_compiledMaterial"))) {
@@ -340,6 +381,9 @@ public class G3PakTests {
             Xshmat river = Xshmat.parse(materials.read("G3_Myrtana_Water_River_01_A.xshmat"));
             check("river water shader class", "eCShaderWater".equals(river.shaderClass()), river.shaderClass());
             check("river water translucent blend", river.blendMode() == 2, "blend " + river.blendMode());
+
+            Xshmat lowpolyRiver = Xshmat.parse(materials.read("g3_myrtana_water_river_lowpoly_01_a.xshmat"));
+            check("lowpoly river water shader class", "eCShaderWater".equals(lowpolyRiver.shaderClass()), lowpolyRiver.shaderClass());
             check("river water bump textures", "G3_Special_Water_01_Normal_01.tga".equals(river.textureByRole().get("staticBump"))
                 && "G3_Special_Water_01_Normal_01.tga".equals(river.textureByRole().get("flowingBump")),
                 river.textureByRole().get("staticBump") + " / " + river.textureByRole().get("flowingBump"));

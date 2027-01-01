@@ -55,11 +55,17 @@ layout(location = 3) in vec4 vColor;
 layout(location = 4) flat in float vGrassFade;
 layout(location = 5) flat in float vFade;
 layout(location = 6) flat in vec3 vInstanceTint;
+layout(location = 7) flat in vec3 vBackdropClip;
 
 layout(location = 0) out vec4 outColor;
 
 void main() {
     int graphMode = int(pc.uGraphMode + 0.5);
+    if ((graphMode & 512) != 0) {
+        float clipHalfExtent = vBackdropClip.z + 0.05;
+        if (abs(vWorldPos.x - vBackdropClip.x) <= clipHalfExtent
+            && abs(vWorldPos.y - vBackdropClip.y) <= clipHalfExtent) discard;
+    }
     vec3 n = normalize(vWorldNorm);
     // Gothic's vertex normals are authored surface normals. The original meshes use
     // the opposite winding convention from this Vulkan pipeline, so gl_FrontFacing is
@@ -205,19 +211,27 @@ void main() {
         vec2 xy1 = vec2(s1.a, s1.g) * 2.0 - 1.0;
         vec2 xy2 = vec2(s2.a, s2.g) * 2.0 - 1.0;
         vec2 rippleXY = xy1 + xy2;
-        vec3 wn = normalize(vec3(rippleXY * 0.55, 2.2)); // mostly-up, z-up world
+        vec3 wn = normalize(vec3(rippleXY * 0.8, 1.8)); // mostly-up, z-up world
         vec3 viewDir = normalize(ubo.camPos.xyz - vWorldPos);
         float fres = 0.03 + 0.97 * pow(1.0 - max(dot(viewDir, wn), 0.0), 5.0);
-        // Shallow river water is predominantly refracted riverbed. Keep the body
-        // dark and the coverage low; reflectivity rises only at grazing angles.
+        // Shallow river water is predominantly refracted riverbed. Deep sea meshes use
+        // a more opaque body/reflection approximation so the sea bed does not show through
+        // kilometres of water. Both remain approximations: the original's depth-dependent
+        // absorption, scene refraction, and reflection pass are not implemented.
+        bool deepWater = (graphMode & 1024) != 0;
         float dayK = 0.04 + 0.96 * clamp(ubo.env[7].w, 0.0, 1.0);
         float wShadow = sunShadow(vWorldPos, wn);
         vec3 wLocal = localLightDiffuse(vWorldPos, wn);
-        vec3 body = vec3(0.010, 0.032, 0.027) * dayK
+        vec3 shallowBody = vec3(0.010, 0.032, 0.027) * dayK
             + vec3(0.008, 0.022, 0.020) * (amb * 0.5 + zoneSun * 0.03 * wShadow + wLocal * 0.5);
-        vec3 skyRefl = mix(gndAmb, skyAmb, 0.9) * 0.75;
-        vec3 wcol = mix(body, skyRefl, fres);
-        float waterAlpha = clamp(0.24 + 0.58 * fres, 0.0, 0.82);
+        vec3 deepBody = vec3(0.025, 0.075, 0.100) * dayK
+            + vec3(0.008, 0.024, 0.030) * (amb * 0.5 + zoneSun * 0.03 * wShadow + wLocal * 0.5);
+        vec3 body = deepWater ? deepBody : shallowBody;
+        vec3 skyRefl = mix(gndAmb, skyAmb, 0.9) * (deepWater ? 0.28 : 0.75);
+        vec3 wcol = mix(body, skyRefl, fres * (deepWater ? 0.65 : 1.0));
+        float waterAlpha = deepWater
+            ? clamp(0.68 + 0.25 * fres, 0.0, 0.93)
+            : clamp(0.24 + 0.58 * fres, 0.0, 0.82);
         vec3 h = normalize(viewDir + l);
         wcol += zoneSun * wShadow * pow(max(dot(wn, h), 0.0), 180.0) * 1.6;
         float wdist = length(vWorldPos - ubo.camPos.xyz);

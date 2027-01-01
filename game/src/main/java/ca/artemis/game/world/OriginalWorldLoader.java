@@ -61,6 +61,20 @@ public class OriginalWorldLoader {
     private static final int RADIUS_SECTORS = Integer.getInteger("artemis.originalRadiusSectors", 1);
     private static final boolean LOAD_VEGETATION = Boolean.parseBoolean(System.getProperty("artemis.originalVegetation", "true"));
     private static final boolean LOAD_SPEEDTREES = Boolean.parseBoolean(System.getProperty("artemis.originalSpeedTrees", "true"));
+    private static final boolean LOAD_BACKDROP = Boolean.parseBoolean(System.getProperty("artemis.originalBackdrop", "true"));
+    private static final boolean LOAD_BACKDROP_TERRAIN = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropTerrain", "true"));
+    private static final boolean LOAD_BACKDROP_WATER = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropWater", "true"));
+    private static final boolean LOAD_BACKDROP_OBJECTS = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropObjects", "true"));
+    private static final boolean LOAD_BACKDROP_BORDER = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropBorder", "true"));
+    private static final boolean LOAD_BACKDROP_OCEAN = Boolean.parseBoolean(System.getProperty("artemis.originalBackdropOcean", "true"));
+    private static final boolean SUPPRESS_COVERED_BACKDROP_OBJECTS = Boolean.parseBoolean(System.getProperty("artemis.backdropSuppressCoveredObjects", "true"));
+
+    private static final String[] BACKDROP_NODES = {
+        "g3_world_01/world/_level/g3_world_lowpoly_01_levelmesh_01/g3_world_lowpoly_landscape_01_spg.node",
+        "g3_world_01/world/_level/g3_world_lowpoly_01_levelmesh_01/g3_world_lowpoly_01_levelmesh_01_spat.node",
+        "g3_world_01/world/_level/g3_world_oceanmeshes_01/g3_world_border_01_spg.node",
+        "g3_world_01/world/_level/g3_world_oceanmeshes_01/g3_world_oceanmeshes_01_shyb.node"
+    };
 
     private final VulkanMemoryAllocator allocator;
     private final GpuUploader uploader;
@@ -105,11 +119,13 @@ public class OriginalWorldLoader {
             AssetLocator speedTreeLocator = new AssetLocator(vfs, ".spt");
 
             Scan scan = scanPlacements(vfs, lodMeshLocator);
+            BackdropScan backdropScan = LOAD_BACKDROP ? scanBackdrop(vfs) : new BackdropScan();
             localLightData = flattenLights(scan.lights);
             System.out.println("[original] scan: nodes=" + scan.parsedNodes + "/" + scan.candidateNodes
                 + " xcmsh placements=" + scan.totalXcmshPlacements
                 + " uniqueMeshes=" + scan.instancesByMesh.size()
-                + " skippedSpeedTrees=" + scan.speedTreePlacements
+                + " speedTreePlacements=" + scan.speedTreePlacements
+                + " globalOceanPlacements=" + scan.globalOceanPlacements
                 + " skippedOther=" + scan.otherResourcePlacements
                 + " vegetationPlacements=" + scan.vegetationPlacements
                 + " uniqueVegMeshes=" + scan.instancesByVegMesh.size()
@@ -135,7 +151,7 @@ public class OriginalWorldLoader {
             }
 
             createBaseMaterials();
-            loadGeometryAndMaterials(vfs, scan, meshLocator, materialLocator, imageLocator, speedTreeLocator);
+            loadGeometryAndMaterials(vfs, scan, backdropScan, meshLocator, materialLocator, imageLocator, speedTreeLocator);
 
             centerAt(CENTER_X_CM, CENTER_Y_CM, CENTER_Z_CM);
             worldSize = (RADIUS_SECTORS * 2 + 1) * 100f;
@@ -198,7 +214,94 @@ public class OriginalWorldLoader {
         final List<String> treePlacementDump = new ArrayList<>();
         final List<float[]> lights = new ArrayList<>();
         int candidateNodes, parsedNodes, totalXcmshPlacements, speedTreePlacements, otherResourcePlacements;
-        int vegetationPlacements, vegetationParseFailures;
+        int vegetationPlacements, vegetationParseFailures, globalOceanPlacements;
+    }
+
+
+    private static final class BackdropScan {
+        static final int TERRAIN = 0;
+        static final int WATER = 1;
+        static final int OBJECT = 2;
+        static final int BORDER = 3;
+        static final int OCEAN = 4;
+
+        final Map<String, List<float[]>> instancesByMesh = new LinkedHashMap<>();
+        final Map<String, String> resourceByMeshKey = new HashMap<>();
+        final Map<String, Integer> typeByMeshKey = new HashMap<>();
+        int parsedNodes, placements, skippedObjects, suppressedCoveredObjects;
+    }
+
+    private BackdropScan scanBackdrop(G3Vfs vfs) throws IOException {
+        BackdropScan scan = new BackdropScan();
+        for (String nodePath : BACKDROP_NODES) {
+            if (!vfs.contains(nodePath)) {
+                System.out.println("[original] backdrop node missing: " + nodePath);
+                continue;
+            }
+            G3Node node;
+            try {
+                node = G3Node.parse(vfs.read(nodePath));
+                scan.parsedNodes++;
+            } catch (Exception e) {
+                System.out.println("[original] backdrop node parse failed " + nodePath + ": " + e.getMessage());
+                continue;
+            }
+            for (G3Node.Entity entity : node.entities()) {
+                if (!entity.enabled() || !entity.renderingEnabled()) continue;
+                String resource = entity.renderResource();
+                if (resource == null || resource.isEmpty()) continue;
+                String lowerResource = resource.toLowerCase(Locale.ROOT).replace('\\', '/');
+                if (!lowerResource.endsWith(".xcmsh")) continue;
+                int type = backdropType(nodePath, lowerResource);
+                boolean enabled = switch (type) {
+                    case BackdropScan.TERRAIN -> LOAD_BACKDROP_TERRAIN;
+                    case BackdropScan.WATER -> LOAD_BACKDROP_WATER;
+                    case BackdropScan.OBJECT -> LOAD_BACKDROP_OBJECTS;
+                    case BackdropScan.BORDER -> LOAD_BACKDROP_BORDER;
+                    case BackdropScan.OCEAN -> LOAD_BACKDROP_OCEAN;
+                    default -> true;
+                };
+                if (!enabled) {
+                    scan.skippedObjects++;
+                    continue;
+                }
+                if (type == BackdropScan.OBJECT && SUPPRESS_COVERED_BACKDROP_OBJECTS && insideDetailCoverage(entity.worldX(), entity.worldZ())) {
+                    scan.suppressedCoveredObjects++;
+                    continue;
+                }
+                float[] renderMatrix = G3Transforms.worldBakedMatrix(matrix12(entity.worldMatrix()));
+                if (type == BackdropScan.WATER) {
+                    // Detailed sector ocean meshes are coplanar with the coarse outer water
+                    // surface. Keep the coarse filler a few centimetres below them; the offset
+                    // is visually negligible but prevents coplanar flicker where both exist.
+                    renderMatrix[14] -= 0.05f;
+                }
+                String key = type + ":" + meshKey(resource);
+                scan.instancesByMesh.computeIfAbsent(key, k -> new ArrayList<>())
+                    .add(renderMatrix);
+                scan.resourceByMeshKey.putIfAbsent(key, resource);
+                scan.typeByMeshKey.putIfAbsent(key, type);
+                scan.placements++;
+            }
+        }
+        System.out.println("[original] backdrop scan: nodes=" + scan.parsedNodes + "/" + BACKDROP_NODES.length
+            + " placements=" + scan.placements + " uniqueMeshes=" + scan.instancesByMesh.size()
+            + " skippedObjects=" + scan.skippedObjects + " suppressedCoveredObjects=" + scan.suppressedCoveredObjects);
+        return scan;
+    }
+
+    private static boolean insideDetailCoverage(float xCm, float zCm) {
+        float halfExtent = RADIUS_SECTORS * 10_000f + 5_000f;
+        return Math.abs(xCm - sectorCenter(CENTER_X_CM)) <= halfExtent
+            && Math.abs(zCm - sectorCenter(CENTER_Z_CM)) <= halfExtent;
+    }
+
+    private static int backdropType(String nodePath, String resource) {
+        if (nodePath.endsWith("_spat.node")) return BackdropScan.OBJECT;
+        if (resource.contains("world_border")) return BackdropScan.BORDER;
+        if (resource.contains("oceanmesh")) return BackdropScan.OCEAN;
+        if (resource.contains("landscape_water_lowpoly")) return BackdropScan.WATER;
+        return BackdropScan.TERRAIN;
     }
 
     private Scan scanPlacements(G3Vfs vfs, AssetLocator lodMeshLocator) throws IOException {
@@ -227,7 +330,12 @@ public class OriginalWorldLoader {
             // Per-entity range filtering below decides actual inclusion, so parsing
             // the wider ring is safe.
             boolean treeSector = sector && sectorInRange(filename, baseX, baseZ, sectorSpan + 10_000);
-            if (!detailSector && !landscapeSector && !treeSector) continue;
+            // Ocean coverage is part of the world silhouette rather than local detail:
+            // the original authors it as one shaped 150 m mesh per coastal world sector.
+            // Scan the outdoor sysdyn sector grid globally, but keep only ocean meshes
+            // from sectors outside the ordinary detail/landscape/tree windows.
+            boolean oceanSector = LOAD_BACKDROP && sector && key.contains("/sysdyn_");
+            if (!detailSector && !landscapeSector && !treeSector && !oceanSector) continue;
 
             G3Node node;
             try {
@@ -294,7 +402,12 @@ public class OriginalWorldLoader {
                     continue;
                 }
                 boolean landscape = lowerResource.contains("_landscape_cell_");
-                if (!detailSector && !landscape) continue;
+                boolean globalOcean = oceanSector && lowerResource.contains("world_oceanmesh");
+                if (!detailSector) {
+                    boolean includeLandscape = landscape && landscapeSector;
+                    if (!includeLandscape && !globalOcean) continue;
+                }
+                if (globalOcean && !detailSector) scan.globalOceanPlacements++;
                 if (dynamic) {
                     float dx = entity.worldX() - CENTER_X_CM;
                     float dz = entity.worldZ() - CENTER_Z_CM;
@@ -401,6 +514,40 @@ public class OriginalWorldLoader {
         };
     }
 
+    private static void writeBackdropClipMetadata(float[] instances) {
+        float centerX = sectorCenter(CENTER_X_CM) / 100f;
+        float centerY = sectorCenter(CENTER_Z_CM) / 100f;
+        float halfExtent = (RADIUS_SECTORS * 10_000f + 25_000f) / 100f;
+        for (int i = 0; i < instances.length; i += 20) {
+            instances[i + 3] = centerX;
+            instances[i + 7] = centerY;
+            instances[i + 11] = halfExtent;
+        }
+    }
+
+    private static boolean terrainCoveredByHighDetail(Xcmsh mesh) {
+        float minX = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+        boolean positions = false;
+        for (Xcmsh.MeshElement element : mesh.elements()) {
+            float[] elementPositions = element.positions();
+            if (elementPositions == null) continue;
+            positions = true;
+            for (int i = 0; i < elementPositions.length; i += 3) {
+                minX = Math.min(minX, elementPositions[i]);
+                maxX = Math.max(maxX, elementPositions[i]);
+                minZ = Math.min(minZ, elementPositions[i + 2]);
+                maxZ = Math.max(maxZ, elementPositions[i + 2]);
+            }
+        }
+        if (!positions) return false;
+        float halfExtent = RADIUS_SECTORS * 10_000f + 25_000f;
+        float centerX = sectorCenter(CENTER_X_CM);
+        float centerZ = sectorCenter(CENTER_Z_CM);
+        return minX >= centerX - halfExtent && maxX <= centerX + halfExtent
+            && minZ >= centerZ - halfExtent && maxZ <= centerZ + halfExtent;
+    }
+
     private void createBaseMaterials() {
         ByteBuffer fallbackBuf = ByteBuffer.wrap(new byte[]{(byte)160,(byte)160,(byte)160,(byte)255});
         Material fallback = textures.uploadTextureData("__fallback__", 1, 1, fallbackBuf);
@@ -418,7 +565,7 @@ public class OriginalWorldLoader {
         mats.invisibleMaterialIndex = mats.materials.size() - 1;
     }
 
-    private void loadGeometryAndMaterials(G3Vfs vfs, Scan scan, AssetLocator meshLocator,
+    private void loadGeometryAndMaterials(G3Vfs vfs, Scan scan, BackdropScan backdropScan, AssetLocator meshLocator,
             AssetLocator materialLocator, AssetLocator imageLocator, AssetLocator speedTreeLocator) throws IOException {
         sampler = new VulkanSampler.Builder().setMaxLod(32)
             .setAddressModeU(VK11.VK_SAMPLER_ADDRESS_MODE_REPEAT)
@@ -468,6 +615,38 @@ public class OriginalWorldLoader {
         }
         if (truncatedLodChain) System.out.println("[original] warning: xlmsh LOD chains truncated at 5 levels");
         System.out.println("[original] xcmsh lod meshes uploaded=" + lodMeshes + " meshKeys=" + scan.instancesByMesh.size());
+
+        Map<String, GpuMesh> backdropGeometryByKey = new LinkedHashMap<>();
+        int backdropMeshes = 0, backdropFailures = 0, backdropCoveredTerrain = 0;
+        for (Map.Entry<String, List<float[]>> entry : backdropScan.instancesByMesh.entrySet()) {
+            String meshKey = entry.getKey();
+            String resource = backdropScan.resourceByMeshKey.get(meshKey);
+            String meshPath = meshLocator.find(resource);
+            if (meshPath == null) {
+                backdropFailures++;
+                System.out.println("[original] backdrop mesh not found: " + resource);
+                continue;
+            }
+            try {
+                Xcmsh mesh = Xcmsh.parse(vfs.read(meshPath));
+                int type = backdropScan.typeByMeshKey.get(meshKey);
+                if (type == BackdropScan.TERRAIN && terrainCoveredByHighDetail(mesh)) {
+                    backdropCoveredTerrain += entry.getValue().size();
+                    continue;
+                }
+                GpuMesh gpuMesh = uploadXcmsh(mesh);
+                if (gpuMesh != null) {
+                    backdropGeometryByKey.put(meshKey, gpuMesh);
+                    backdropMeshes++;
+                    for (String materialName : gpuMesh.rangeMaterialName) materialNames.add(materialName);
+                }
+            } catch (Exception e) {
+                backdropFailures++;
+                System.out.println("[original] backdrop mesh load failed " + meshPath + ": " + e.getMessage());
+            }
+        }
+        System.out.println("[original] backdrop meshes uploaded=" + backdropMeshes
+            + " failed=" + backdropFailures + " coveredTerrain=" + backdropCoveredTerrain);
         for (Map.Entry<String, VegMeshData> entry : scan.vegMeshByKey.entrySet()) {
             if (!scan.instancesByVegMesh.containsKey(entry.getKey())) continue;
             try {
@@ -530,6 +709,7 @@ public class OriginalWorldLoader {
             meshSet.instanceCount = entry.getValue().size();
             float[] selectionBounds = selectionBounds(gpuMesh, lodInfo);
             meshSet.instances = buildInstanceData(entry.getValue(), selectionBounds[0], selectionBounds[1], selectionBounds[2], selectionBounds[3]);
+            if (entry.getKey().contains("world_oceanmesh")) meshSet.graphModeBits = 1024;
             if (levels.length > 1) {
                 meshSet.meshLevels = levels;
                 meshSet.meshLodScale = lodInfo == null ? 1f : lodInfo.lodScale;
@@ -551,6 +731,35 @@ public class OriginalWorldLoader {
                 minY=Math.min(minY,meshSet.instances[d+13]); maxY=Math.max(maxY,meshSet.instances[d+13]);
                 minZ=Math.min(minZ,meshSet.instances[d+14]); maxZ=Math.max(maxZ,meshSet.instances[d+14]);
             }
+        }
+        int backdropInstances = 0;
+        for (Map.Entry<String, List<float[]>> entry : backdropScan.instancesByMesh.entrySet()) {
+            GpuMesh gpuMesh = backdropGeometryByKey.get(entry.getKey());
+            if (gpuMesh == null) continue;
+            MeshSet meshSet = new MeshSet();
+            meshSet.lod0 = gpuMesh;
+            meshSet.instanceCount = entry.getValue().size();
+            meshSet.instances = buildInstanceData(entry.getValue(), gpuMesh);
+            meshSet.backdrop = true;
+            resolveMaterials(gpuMesh);
+            int type = backdropScan.typeByMeshKey.get(entry.getKey());
+            if (type == BackdropScan.TERRAIN) {
+                writeBackdropClipMetadata(meshSet.instances);
+                meshSet.graphModeBits = 512;
+            } else if (type == BackdropScan.WATER || type == BackdropScan.OCEAN) {
+                meshSet.graphModeBits = 1024;
+            }
+            for (int r = 0; r < gpuMesh.rangeMaterial.length; r++) {
+                Material material = mats.materials.get(gpuMesh.rangeMaterial[r]);
+                if (material.blend || gpuMesh.rangeMaterial[r] == mats.waterMaterialIndex) meshSet.hasBlend = true;
+                else meshSet.hasOpaque = true;
+            }
+            totalInstances += meshSet.instanceCount;
+            backdropInstances += meshSet.instanceCount;
+            meshSets.add(meshSet);
+        }
+        if (backdropInstances > 0) {
+            System.out.println("[original] backdrop instances=" + backdropInstances);
         }
         for (Map.Entry<String, List<float[]>> entry : scan.instancesByVegMesh.entrySet()) {
             GpuMesh gpuMesh = geometryByKey.get("veg:" + entry.getKey());

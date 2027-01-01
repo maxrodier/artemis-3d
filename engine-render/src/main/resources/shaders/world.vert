@@ -35,6 +35,7 @@ layout(location = 3) out vec4 vColor;
 layout(location = 4) flat out float vGrassFade;
 layout(location = 5) flat out float vFade;
 layout(location = 6) flat out vec3 vInstanceTint;
+layout(location = 7) flat out vec3 vBackdropClip;
 
 mat3 affineNormalMatrix(mat4 m) {
     vec3 x = m[0].xyz;
@@ -58,9 +59,11 @@ void main() {
     // im[0].w for that metadata. Restore the matrix before any transform.
     vec3 instanceTint = vec3(im[0].w, im[1].w, im[2].w);
     bool paintedGrass = (graphMode & 32) != 0;
+    bool backdropClip = (graphMode & 512) != 0;
+    vBackdropClip = backdropClip ? instanceTint : vec3(0.0);
     // per-instance LOD crossfade code rides in the unused bottom-row element m30:
     // 0 = none, 1+p = incoming at progress p, -(1+p) = outgoing at progress p
-    vFade = paintedGrass ? 0.0 : im[0].w;
+    vFade = (paintedGrass || backdropClip) ? 0.0 : im[0].w;
     im[0].w = 0.0;
     im[1].w = 0.0;
     im[2].w = 0.0;

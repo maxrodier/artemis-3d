@@ -34,6 +34,7 @@ layout(location = 3) in vec4 vColor;
 layout(location = 4) flat in float vGrassFade;
 layout(location = 5) flat in float vFade;
 layout(location = 6) flat in vec3 vInstanceTint;
+layout(location = 7) flat in vec3 vBackdropClip;
 
 layout(location = 0) out vec4 outAlbedo;  // rgb albedo
 layout(location = 1) out vec4 outNormal;  // world normal xyz
@@ -41,6 +42,11 @@ layout(location = 2) out vec4 outBaked;   // rgb G3 baked light, a = vertex AO
 
 void main() {
     int graphMode = int(pc.uGraphMode + 0.5);
+    if ((graphMode & 512) != 0) {
+        float clipHalfExtent = vBackdropClip.z + 0.05;
+        if (abs(vWorldPos.x - vBackdropClip.x) <= clipHalfExtent
+            && abs(vWorldPos.y - vBackdropClip.y) <= clipHalfExtent) discard;
+    }
     vec3 n = normalize(vWorldNorm);
     // Gothic's vertex normals are authored surface normals. The original meshes use
     // the opposite winding convention from this Vulkan pipeline, so gl_FrontFacing is

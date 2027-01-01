@@ -506,7 +506,7 @@ public class WorldRenderer {
                     pc.put(5, material.uvScales[1]);
                     pc.put(6, material.uvScales[2]);
                     pc.put(7, material.uvScales[3]);
-                    pc.put(8, material.graphMode);
+                    pc.put(8, material.graphMode | ms.graphModeBits);
                     VK11.vkCmdPushConstants(cb.getCommandBuffer(), layout,
                         VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
                     VK11.vkCmdDrawIndexed(cb.getCommandBuffer(), g.rangeCount[r], span.count,
@@ -545,6 +545,11 @@ public class WorldRenderer {
         int front = 0, back = SHADOW_CAP * 16;
         for (int mi = 0; mi < meshSets.size(); mi++) {
             MeshSet ms = meshSets.get(mi);
+            if (ms.backdrop || !ms.hasOpaque) {
+                sp[mi * 2].count = 0;
+                sp[mi * 2 + 1].count = 0;
+                continue;
+            }
             float[] inst = ms.instances;
             GpuMesh alt = shadowAlt(ms, cascade);
             boolean hasLod1 = alt != null;
