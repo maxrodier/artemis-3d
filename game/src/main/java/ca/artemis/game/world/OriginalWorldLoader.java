@@ -28,6 +28,7 @@ import ca.artemis.game.assets.Ximg;
 import ca.artemis.game.assets.Xlmsh;
 import ca.artemis.game.assets.Xshmat;
 import ca.artemis.game.world.speedtree.SptRuntimeTree;
+import ca.artemis.engine.render.scene.InstanceLayout;
 
 /**
  * Loads world/prop geometry directly from the original Gothic 3 archives.
@@ -741,13 +742,10 @@ public class OriginalWorldLoader {
     private static float[] vegetationRenderMatrix(float px, float py, float pz,
             float qx, float qy, float qz, float qw, float scaleWidth, float scaleHeight, int colorArgb) {
         float[] g3 = vegetationMatrix(px, py, pz, qx, qy, qz, qw, scaleWidth, scaleHeight);
-        float[] render = G3Transforms.worldBakedMatrix(g3);
-        // Painted-grass instances have no LOD crossfade. Use the three always-zero
-        // affine bottom-row slots to carry the authored RGB tint to the shader; the
-        // vertex stage restores them to zero before transforming geometry.
-        render[3] = ((colorArgb >>> 16) & 0xff) / 255f;
-        render[7] = ((colorArgb >>> 8) & 0xff) / 255f;
-        render[11] = (colorArgb & 0xff) / 255f;
+        float[] render = Arrays.copyOf(G3Transforms.worldBakedMatrix(g3), InstanceLayout.GPU_INSTANCE_FLOATS);
+        render[InstanceLayout.META_DATA0] = ((colorArgb >>> 16) & 0xff) / 255f;
+        render[InstanceLayout.META_DATA1] = ((colorArgb >>> 8) & 0xff) / 255f;
+        render[InstanceLayout.META_DATA2] = (colorArgb & 0xff) / 255f;
         return render;
     }
 
@@ -775,10 +773,10 @@ public class OriginalWorldLoader {
         float centerX = sectorCenter(CENTER_X_CM) / 100f;
         float centerY = sectorCenter(CENTER_Z_CM) / 100f;
         float halfExtent = BACKDROP_CLIP ? (RADIUS_SECTORS * 10_000f + 25_000f) / 100f : -1f;
-        for (int i = 0; i < instances.length; i += 20) {
-            instances[i + 3] = centerX;
-            instances[i + 7] = centerY;
-            instances[i + 11] = halfExtent;
+        for (int i = 0; i < instances.length; i += InstanceLayout.CPU_INSTANCE_FLOATS) {
+            instances[i + InstanceLayout.META_DATA0] = centerX;
+            instances[i + InstanceLayout.META_DATA1] = centerY;
+            instances[i + InstanceLayout.META_DATA2] = halfExtent;
         }
     }
 
@@ -1025,7 +1023,7 @@ public class OriginalWorldLoader {
             totalInstances += meshSet.instanceCount;
             meshSets.add(meshSet);
             for (int i = 0; i < meshSet.instanceCount; i++) {
-                int d = i * 20;
+                int d = i * InstanceLayout.CPU_INSTANCE_FLOATS;
                 minX=Math.min(minX,meshSet.instances[d+12]); maxX=Math.max(maxX,meshSet.instances[d+12]);
                 minY=Math.min(minY,meshSet.instances[d+13]); maxY=Math.max(maxY,meshSet.instances[d+13]);
                 minZ=Math.min(minZ,meshSet.instances[d+14]); maxZ=Math.max(maxZ,meshSet.instances[d+14]);
@@ -1080,7 +1078,7 @@ public class OriginalWorldLoader {
             totalInstances += meshSet.instanceCount;
             meshSets.add(meshSet);
             for (int i = 0; i < meshSet.instanceCount; i++) {
-                int d = i * 20;
+                int d = i * InstanceLayout.CPU_INSTANCE_FLOATS;
                 minX=Math.min(minX,meshSet.instances[d+12]); maxX=Math.max(maxX,meshSet.instances[d+12]);
                 minY=Math.min(minY,meshSet.instances[d+13]); maxY=Math.max(maxY,meshSet.instances[d+13]);
                 minZ=Math.min(minZ,meshSet.instances[d+14]); maxZ=Math.max(maxZ,meshSet.instances[d+14]);
@@ -1116,7 +1114,7 @@ public class OriginalWorldLoader {
             totalInstances += meshSet.instanceCount;
             meshSets.add(meshSet);
             for (int i = 0; i < meshSet.instanceCount; i++) {
-                int d = i * 20;
+                int d = i * InstanceLayout.CPU_INSTANCE_FLOATS;
                 minX=Math.min(minX,meshSet.instances[d+12]); maxX=Math.max(maxX,meshSet.instances[d+12]);
                 minY=Math.min(minY,meshSet.instances[d+13]); maxY=Math.max(maxY,meshSet.instances[d+13]);
                 minZ=Math.min(minZ,meshSet.instances[d+14]); maxZ=Math.max(maxZ,meshSet.instances[d+14]);
@@ -1690,18 +1688,25 @@ public class OriginalWorldLoader {
      */
     private static InstanceBuild buildInstanceData(List<float[]> matrices, List<Long> cellKeys, float cx, float cy, float cz, float r) {
         int count = matrices.size();
-        float[] unordered = new float[count * 20];
+        float[] unordered = new float[count * InstanceLayout.CPU_INSTANCE_FLOATS];
         for (int i = 0; i < count; i++) {
             float[] m = matrices.get(i);
-            int d = i * 20;
-            System.arraycopy(m, 0, unordered, d, 16);
-            unordered[d+16] = m[0]*cx + m[4]*cy + m[8]*cz + m[12];
-            unordered[d+17] = m[1]*cx + m[5]*cy + m[9]*cz + m[13];
-            unordered[d+18] = m[2]*cx + m[6]*cy + m[10]*cz + m[14];
+            int d = i * InstanceLayout.CPU_INSTANCE_FLOATS;
+            System.arraycopy(m, 0, unordered, d, InstanceLayout.MATRIX_FLOATS);
+            if (m.length >= InstanceLayout.GPU_INSTANCE_FLOATS) {
+                System.arraycopy(m, InstanceLayout.META_FADE, unordered, d + InstanceLayout.META_FADE, InstanceLayout.METADATA_FLOATS);
+            } else {
+                unordered[d + InstanceLayout.META_DATA0] = 1f;
+                unordered[d + InstanceLayout.META_DATA1] = 1f;
+                unordered[d + InstanceLayout.META_DATA2] = 1f;
+            }
+            unordered[d + InstanceLayout.BOUNDS_CENTER] = m[0]*cx + m[4]*cy + m[8]*cz + m[12];
+            unordered[d + InstanceLayout.BOUNDS_CENTER + 1] = m[1]*cx + m[5]*cy + m[9]*cz + m[13];
+            unordered[d + InstanceLayout.BOUNDS_CENTER + 2] = m[2]*cx + m[6]*cy + m[10]*cz + m[14];
             float sx = m[0]*m[0] + m[1]*m[1] + m[2]*m[2];
             float sy = m[4]*m[4] + m[5]*m[5] + m[6]*m[6];
             float sz = m[8]*m[8] + m[9]*m[9] + m[10]*m[10];
-            unordered[d+19] = r * (float) Math.sqrt(Math.max(sx, Math.max(sy, sz)));
+            unordered[d + InstanceLayout.BOUNDS_RADIUS] = r * (float) Math.sqrt(Math.max(sx, Math.max(sy, sz)));
         }
 
         java.util.TreeMap<Long, List<Integer>> groups = new java.util.TreeMap<>();
@@ -1721,12 +1726,15 @@ public class OriginalWorldLoader {
             float minX=Float.MAX_VALUE, minY=Float.MAX_VALUE, minZ=Float.MAX_VALUE;
             float maxX=-Float.MAX_VALUE, maxY=-Float.MAX_VALUE, maxZ=-Float.MAX_VALUE;
             for (int index : indices) {
-                int src = index * 20;
-                float x = unordered[src+16], y = unordered[src+17], z = unordered[src+18], radius = unordered[src+19];
+                int src = index * InstanceLayout.CPU_INSTANCE_FLOATS;
+                float x = unordered[src + InstanceLayout.BOUNDS_CENTER];
+                float y = unordered[src + InstanceLayout.BOUNDS_CENTER + 1];
+                float z = unordered[src + InstanceLayout.BOUNDS_CENTER + 2];
+                float radius = unordered[src + InstanceLayout.BOUNDS_RADIUS];
                 minX = Math.min(minX, x - radius); maxX = Math.max(maxX, x + radius);
                 minY = Math.min(minY, y - radius); maxY = Math.max(maxY, y + radius);
                 minZ = Math.min(minZ, z - radius); maxZ = Math.max(maxZ, z + radius);
-                System.arraycopy(unordered, src, data, out * 20, 20);
+                System.arraycopy(unordered, src, data, out * InstanceLayout.CPU_INSTANCE_FLOATS, InstanceLayout.CPU_INSTANCE_FLOATS);
                 out++;
             }
             float centerX = (minX + maxX) * 0.5f;
@@ -1734,11 +1742,11 @@ public class OriginalWorldLoader {
             float centerZ = (minZ + maxZ) * 0.5f;
             float sphereRadius = 0f;
             for (int index : indices) {
-                int src = index * 20;
-                float dx = unordered[src+16] - centerX;
-                float dy = unordered[src+17] - centerY;
-                float dz = unordered[src+18] - centerZ;
-                sphereRadius = Math.max(sphereRadius, (float) Math.sqrt(dx*dx + dy*dy + dz*dz) + unordered[src+19]);
+                int src = index * InstanceLayout.CPU_INSTANCE_FLOATS;
+                float dx = unordered[src + InstanceLayout.BOUNDS_CENTER] - centerX;
+                float dy = unordered[src + InstanceLayout.BOUNDS_CENTER + 1] - centerY;
+                float dz = unordered[src + InstanceLayout.BOUNDS_CENTER + 2] - centerZ;
+                sphereRadius = Math.max(sphereRadius, (float) Math.sqrt(dx*dx + dy*dy + dz*dz) + unordered[src + InstanceLayout.BOUNDS_RADIUS]);
             }
             cellFirst[cell] = first;
             cellCount[cell] = out - first;

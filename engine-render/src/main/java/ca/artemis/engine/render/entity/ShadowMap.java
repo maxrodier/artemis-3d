@@ -24,6 +24,7 @@ import ca.artemis.vulkan.api.pipeline.ShaderModule;
 import ca.artemis.vulkan.api.pipeline.ShaderUtils.ShaderStageKind;
 import ca.artemis.vulkan.api.pipeline.VertexInputState;
 import ca.artemis.vulkan.api.pipeline.ViewportState;
+import ca.artemis.engine.render.scene.InstanceLayout;
 
 /**
  * Cascaded sun shadow maps: one shared D32 depth image per cascade, a depth-only render
@@ -37,8 +38,8 @@ public class ShadowMap implements AutoCloseable {
     public static final int CASCADES = 3;
     public static final int SIZE = Integer.getInteger("artemis.shadowSize", 2048);
     public static final int DEPTH_FORMAT = VK11.VK_FORMAT_D32_SFLOAT;
-    /** push constants: mat4 lightVP + alpha reference and material graph mode */
-    public static final int PUSH_BYTES = 76;
+    /** push constants: mat4 lightVP, alpha reference, graph mode/material index, vegetation fade distance */
+    public static final int PUSH_BYTES = 80;
 
     private final RenderPass renderPass;
     private final VulkanImage[] images = new VulkanImage[CASCADES];
@@ -92,7 +93,7 @@ public class ShadowMap implements AutoCloseable {
                     .addAttributes(0, VK11.VK_FORMAT_R32G32B32_SFLOAT, 0)
                     .addAttributes(2, VK11.VK_FORMAT_R32G32_SFLOAT, 24)
                     .addAttributes(7, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 32))
-                .addBinding(new VertexInputState.VertexInputBindingDescription(1, 64, VK11.VK_VERTEX_INPUT_RATE_INSTANCE)
+                .addBinding(new VertexInputState.VertexInputBindingDescription(1, InstanceLayout.GPU_INSTANCE_BYTES, VK11.VK_VERTEX_INPUT_RATE_INSTANCE)
                     .addAttributes(3, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 0)
                     .addAttributes(4, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 16)
                     .addAttributes(5, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 32)
@@ -103,6 +104,7 @@ public class ShadowMap implements AutoCloseable {
             .setRasterizationState(new RasterizationState()
                 .setCullMode(VK11.VK_CULL_MODE_NONE)
                 .setFrontFace(VK11.VK_FRONT_FACE_COUNTER_CLOCKWISE)
+                .setDepthClampEnable(true)
                 .setDepthBiasEnable(true))
             .setDepthStencilState(new DepthStencilState()
                 .setDepthTestEnable(true).setDepthWriteEnable(true).setDepthCompareOp(VK11.VK_COMPARE_OP_LESS))

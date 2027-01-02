@@ -47,7 +47,7 @@ public class EntityRenderData extends RenderData {
     // mat4 view, mat4 proj, vec4 sunDir, vec4 sunColor, vec4 camPos, vec4 fogColor, vec4 fogParams
     // then the fixed weather-zone array shared with the entity shaders
     private static final int SHADOW_OFFSET = 52 + ZoneUniformLayout.ZONE_DATA_FLOATS;
-    private static final int SHADOW_FLOATS = 56; // 3 x mat4, splits vec4, params vec4
+    private static final int SHADOW_FLOATS = 64; // 3 x mat4, splits vec4, texel vec4, normalized constant/slope bias vec4s
     private static final int ENV_OFFSET = SHADOW_OFFSET + SHADOW_FLOATS; // 2 vec4: sky ambient, ground ambient
     private static final int UBO_FLOATS = ENV_OFFSET + 40; // env[0..6] existing state, env[7] sun dir/daylight, env[8] moon dir, env[9] sun radius / sky exposure / sky-fog flag
     private static final int UBO_BYTES = UBO_FLOATS * 4;
@@ -111,6 +111,8 @@ public class EntityRenderData extends RenderData {
     private LocalLights localLights;
     private final float[][] cascadeVP = new float[ShadowMap.CASCADES][];
     private final float[] cascadeTexel = new float[ShadowMap.CASCADES];
+    private final float[] cascadeDepthBias = new float[ShadowMap.CASCADES];
+    private final float[] cascadeSlopeBias = new float[ShadowMap.CASCADES];
     private final boolean[] cascadeValid = new boolean[ShadowMap.CASCADES];
     private final boolean[] cascadeRender = new boolean[ShadowMap.CASCADES];
     private final int[] cascadeAge = new int[ShadowMap.CASCADES];
@@ -124,6 +126,10 @@ public class EntityRenderData extends RenderData {
     private static final int[] SHADOW_UPDATE_INTERVAL = parseUpdateIntervals();
     private static final float SHADOW_RADIUS_SCALE = Float.parseFloat(System.getProperty("artemis.shadowRadiusScale", "1.05"));
     private static final float SHADOW_RECENTER_TEXELS = Float.parseFloat(System.getProperty("artemis.shadowRecenterTexels", "12"));
+    private static final float SHADOW_CASTER_PULLBACK = Float.parseFloat(System.getProperty("artemis.shadowCasterPullback", "2500"));
+    private static final float SHADOW_BIAS_BASE = Float.parseFloat(System.getProperty("artemis.shadowBiasBase", "0.005"));
+    private static final float SHADOW_BIAS_TEXELS = Float.parseFloat(System.getProperty("artemis.shadowBiasTexels", "0.05"));
+    private static final float SHADOW_BIAS_SLOPE_TEXELS = Float.parseFloat(System.getProperty("artemis.shadowBiasSlopeTexels", "0.35"));
 
     private static float[] parseSplits() {
         String[] t = System.getProperty("artemis.shadowSplits", "40,160,600").split(",");
@@ -200,6 +206,10 @@ public class EntityRenderData extends RenderData {
 
     public Environment getEnvironment() {
         return environment;
+    }
+
+    public RenderWorld getWorld() {
+        return world;
     }
 
     private static FlyCamera createSpawnCamera(RenderWorld world, long windowId) {
@@ -444,10 +454,13 @@ public class EntityRenderData extends RenderData {
             lv[12] -= snx;
             lv[13] -= sny;
             float d0 = -cz;
-            float nearD = Math.max(0f, d0 - radius - 2500f);
-            float farD = d0 + radius;
+            float projectionMargin = Math.max(0.1f, texel * 4f);
+            float nearD = d0 - radius - projectionMargin;
+            float farD = d0 + radius + projectionMargin;
             lv[14] += nearD;
             float depthRange = farD - nearD;
+            cascadeDepthBias[c] = (SHADOW_BIAS_BASE + texel * SHADOW_BIAS_TEXELS) / depthRange;
+            cascadeSlopeBias[c] = texel * SHADOW_BIAS_SLOPE_TEXELS / depthRange;
 
             float[] proj = new float[16];
             proj[0] = 1f / radius;
@@ -457,7 +470,8 @@ public class EntityRenderData extends RenderData {
             cascadeVP[c] = Matrix4f.mul(proj, lv);
 
             float minRadius = texel * 3f;
-            world.classifyShadow(getFrameIndex(), c, lv, radius, depthRange, minRadius, camPos[0], camPos[1], camPos[2]);
+            world.classifyShadow(getFrameIndex(), c, lv, radius, -SHADOW_CASTER_PULLBACK, depthRange,
+                minRadius, camPos[0], camPos[1], camPos[2]);
             near = far;
         }
     }
@@ -538,6 +552,11 @@ public class EntityRenderData extends RenderData {
         data.put(SHADOW_OFFSET + 50, CASCADE_FAR[2]); data.put(SHADOW_OFFSET + 51, Boolean.getBoolean("artemis.noShadows") ? 0f : 1f);
         data.put(SHADOW_OFFSET + 52, cascadeTexel[0]); data.put(SHADOW_OFFSET + 53, cascadeTexel[1]);
         data.put(SHADOW_OFFSET + 54, cascadeTexel[2]); data.put(SHADOW_OFFSET + 55, 0f);
+        for (int c = 0; c < ShadowMap.CASCADES; c++) {
+            data.put(SHADOW_OFFSET + 56 + c, cascadeDepthBias[c]);
+            data.put(SHADOW_OFFSET + 60 + c, cascadeSlopeBias[c]);
+        }
+        data.put(SHADOW_OFFSET + 59, 0f); data.put(SHADOW_OFFSET + 63, 0f);
         Vma.vmaUnmapMemory(context.getMemoryAllocator().getHandle(), ubo.getAllocationHandle());
     }
 

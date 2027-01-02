@@ -27,7 +27,9 @@ float cascadeShadowValue(int c, vec3 wp, vec3 n) {
     vec2 uv = ls.xy * 0.5 + 0.5;
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || ls.z < 0.0 || ls.z > 1.0) return -1.0;
     float ndlS = max(dot(n, normalize(ubo.sunDir.xyz)), 0.0);
-    float depth = ls.z - max(0.0006 * (1.0 - ndlS), 0.0002);
+    float constantBias = c == 0 ? ubo.shadow[14].x : (c == 1 ? ubo.shadow[14].y : ubo.shadow[14].z);
+    float slopeBias = c == 0 ? ubo.shadow[15].x : (c == 1 ? ubo.shadow[15].y : ubo.shadow[15].z);
+    float depth = ls.z - (constantBias + slopeBias * (1.0 - ndlS));
     return c == 0 ? shadowTaps(shadowMap0, uv, depth)
         : (c == 1 ? shadowTaps(shadowMap1, uv, depth) : shadowTaps(shadowMap2, uv, depth));
 }

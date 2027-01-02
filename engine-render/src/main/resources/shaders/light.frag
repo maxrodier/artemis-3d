@@ -15,8 +15,8 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     vec4 fogParams;      // x fogStart, y fogEnd, z viewport width, w viewport height
     vec4 zones[588];
     // sun cascades: [0..11] 3 x mat4 (columns), [12] split far distances xyz + shadows-enabled w,
-    // [13] world size of one shadow texel per cascade
-    vec4 shadow[14];
+    // [13] world size of one shadow texel per cascade, [14]/[15] normalized constant/slope depth biases
+    vec4 shadow[16];
     vec4 env[10];         // [4] rain,snow,wetness,snowCover [5] overcast,overcastScale,wind xy [6] indoor; [0] sky ambient rgb + baked-light scale, [1] ground ambient rgb,
                          // [2] sky panorama A, B, blend, mode (0 off, 1 panorama, 2 procedural, 3 atmosphere), [3] azimuth offsets A/B, exposures A/B
                          // [7] sun dir xyz (unclamped), daylight  [8] moon dir  [9] sun angular radius (rad), sky exposure, per-pixel sky fog flag

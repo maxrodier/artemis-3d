@@ -33,13 +33,22 @@ public interface RenderWorld extends AutoCloseable {
     /** Optional world-specific high-detail coverage mask used only by low-poly backdrop clipping. */
     default RenderTexture getBackdropCoverageTexture() { return null; }
 
+    /** Occupancy of the visible-instance compaction stream, if the implementation uses one. */
+    default InstanceStreamStats getVisibleInstanceStreamStats() { return InstanceStreamStats.empty(); }
+
+    /** Number of shadow cascade caster streams exposed through {@link #getShadowInstanceStreamStats(int)}. */
+    default int getShadowInstanceStreamCount() { return 0; }
+
+    /** Occupancy of one shadow-cascade caster stream, if the implementation uses bounded streams. */
+    default InstanceStreamStats getShadowInstanceStreamStats(int cascade) { return InstanceStreamStats.empty(); }
+
     /** Upload an arbitrary single-mip 2D texture used by renderer-side effects such as sky panoramas. */
     RenderTexture uploadRawTexture(String name, int width, int height, int vkFormat, ByteBuffer data);
 
     void classify(float[] view, float tanHalfFovY, float aspect, float zNear, float zFar,
                   float camX, float camY, float camZ, int frameIndex);
 
-    void classifyShadow(int frame, int cascade, float[] lightView, float halfExtent, float depthRange,
+    void classifyShadow(int frame, int cascade, float[] lightView, float halfExtent, float nearDepth, float farDepth,
                         float minRadius, float camX, float camY, float camZ);
 
     RecordStats record(MemoryStack stack, SecondaryCommandBuffer commandBuffer, ShaderProgram shaderProgram,

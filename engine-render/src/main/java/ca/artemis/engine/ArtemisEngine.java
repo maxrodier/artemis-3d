@@ -30,6 +30,10 @@ public class ArtemisEngine implements AutoCloseable {
                 "sampled image array dynamic indexing",
                 features -> features.shaderSampledImageArrayDynamicIndexing(),
                 features -> features.shaderSampledImageArrayDynamicIndexing(true)))
+            .requireDeviceFeature(VulkanDeviceFeatureRequirement.of(
+                "depth clamp",
+                features -> features.depthClamp(),
+                features -> features.depthClamp(true)))
             .build();
         VkDebug.setEnabled(context.getInstance().isDebugUtilsEnabled());
     }

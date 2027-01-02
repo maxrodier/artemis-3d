@@ -16,7 +16,7 @@ public class MeshSet {
     float[] lodSeen;           // last classify time (s) the instance was visible; <0 = never
     byte[] lodState;           // per instance current LOD (-1 = unset), drives selection hysteresis
     GpuMesh shadowProxy;       // very coarse mesh for the far shadow cascade, null when none
-    float[] instances;         // instanceCount * 20 floats: 16 matrix + world center(3) + world radius
+    float[] instances;         // instanceCount * 24 floats: 16 matrix + 4 metadata + world center(3) + world radius
     int instanceCount;
     byte[] drawKind;           // classify scratch: 0 invisible, otherwise span index + 1 for single-level chains
     int[] visibleIndices;      // classify scratch: compacted instances visible in the current frame
@@ -24,7 +24,7 @@ public class MeshSet {
     boolean hasOpaque;
     boolean hasBlend;
     boolean backdrop;             // low-detail world backdrop; excluded from sun-shadow caster collection
-    boolean paintedVegetation;      // embedded painted vegetation; shader-invisible beyond the 150 m grass fade
+    boolean paintedVegetation;      // embedded painted vegetation; shader-invisible beyond the configured grass fade
     int graphModeBits;            // mesh-set-local shader bits ORed into each material graph mode
     int[] cellFirst;           // cell table: instances [first, first+count) are cell-contiguous
     int[] cellCount;

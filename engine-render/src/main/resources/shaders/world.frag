@@ -13,7 +13,7 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     // Gothic 3 eCWeatherZone_PS volumes: dungeons dim/block sun+ambient,
     // surface regions (authored) retune sun intensity, tint and fog.
     vec4 zones[588];
-    vec4 shadow[14];     // sun cascade matrices, split distances and per-cascade texel sizes
+    vec4 shadow[16];     // cascade matrices, splits, texel sizes, normalized constant/slope biases
     vec4 env[10];        // [0] sky ambient rgb, [1] ground ambient rgb, [2].w sky mode, [7] sun dir, [9] sun radius, sky exposure, fog flag
 } ubo;
 

@@ -18,6 +18,7 @@ layout(location = 4) in vec4 inInst1;
 layout(location = 5) in vec4 inInst2;
 layout(location = 6) in vec4 inInst3;
 layout(location = 7) in vec4 inColor;
+layout(location = 8) in vec4 inInstanceMeta;
 
 layout(push_constant) uniform PushConstants {
     float uTime;
@@ -27,6 +28,7 @@ layout(push_constant) uniform PushConstants {
     vec4 uUvScales;
     float uGraphMode;
     float uMaterialIndex;
+    float uGrassFadeDistance;
 } pc;
 
 layout(location = 0) out vec3 vWorldPos;
@@ -55,20 +57,14 @@ mat3 affineNormalMatrix(mat4 m) {
 void main() {
     mat4 im = mat4(inInst0, inInst1, inInst2, inInst3);
     int graphMode = int(pc.uGraphMode + 0.5);
-    // Painted grass carries its authored RGB tint in the three always-zero affine
-    // bottom-row slots. Grass has no LOD crossfade; other mesh types keep using
-    // im[0].w for that metadata. Restore the matrix before any transform.
-    vec3 instanceTint = vec3(im[0].w, im[1].w, im[2].w);
+    // inInstanceMeta.x is the LOD crossfade code. Depending on the material class,
+    // inInstanceMeta.yzw is either the painted-grass RGB tint or backdrop clipping parameters.
+    vec3 instancePayload = inInstanceMeta.yzw;
     bool paintedGrass = (graphMode & 32) != 0;
     bool backdropClip = (graphMode & 512) != 0;
-    vBackdropClip = backdropClip ? instanceTint : vec3(0.0);
-    // per-instance LOD crossfade code rides in the unused bottom-row element m30:
-    // 0 = none, 1+p = incoming at progress p, -(1+p) = outgoing at progress p
-    vFade = (paintedGrass || backdropClip) ? 0.0 : im[0].w;
-    im[0].w = 0.0;
-    im[1].w = 0.0;
-    im[2].w = 0.0;
-    vInstanceTint = paintedGrass ? instanceTint : vec3(1.0);
+    vBackdropClip = backdropClip ? instancePayload : vec3(0.0);
+    vFade = inInstanceMeta.x;
+    vInstanceTint = paintedGrass ? instancePayload : vec3(1.0);
     mat3 normalTransform = affineNormalMatrix(im);
     if (pc.uWater > 2.5) {
         // Adanos tree impostor card: cylindrical (horizontal-only) billboard about the tree's
@@ -165,10 +161,11 @@ void main() {
     // authored V. Embedded painted vegetation is not pre-flipped.
     vUV = vec2(inUV.x, paintedGrass ? inUV.y : 1.0 - inUV.y);
     vColor = inColor;
-    // Adanos high vegetation tier: fade start is one third of the 150 m
-    // grass distance, measured once from the plant's origin rather than per pixel.
+    // Adanos high vegetation tier: fade start is one third of the grass fade
+    // distance, measured once from the plant's origin rather than per pixel.
+    float grassFadeDistance = max(pc.uGrassFadeDistance, 0.001);
     vGrassFade = paintedGrass
-        ? 1.0 - smoothstep(50.0, 150.0, distance(im[3].xyz, ubo.camPos.xyz))
+        ? 1.0 - smoothstep(grassFadeDistance / 3.0, grassFadeDistance, distance(im[3].xyz, ubo.camPos.xyz))
         : 1.0;
     gl_Position = ubo.proj * ubo.view * wp;
 }

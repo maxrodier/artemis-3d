@@ -7,6 +7,7 @@ layout(push_constant) uniform PC {
     float alphaRef;
     float graphMode;
     float materialIndex;
+    float grassFadeDistance;
 } pc;
 
 layout(location = 0) in vec2 vUV;

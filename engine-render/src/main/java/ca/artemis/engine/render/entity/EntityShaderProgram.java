@@ -20,21 +20,61 @@ import ca.artemis.vulkan.api.pipeline.ShaderUtils.ShaderStageKind;
 import ca.artemis.vulkan.api.pipeline.VertexInputState;
 import ca.artemis.vulkan.api.pipeline.ViewportState;
 import ca.artemis.engine.render.vulkan.ShaderProgram;
+import ca.artemis.engine.render.scene.InstanceLayout;
 
 public class EntityShaderProgram extends ShaderProgram {
 
-    /** Fixed bindless capacity per material texture channel. Validated against per-stage sampled-image limits. */
+    /** Fixed bindless capacity per material texture channel. Validated against all relevant sampler/image/resource limits. */
     public static final int MATERIAL_TEXTURE_CAPACITY = 4096;
     private static final int MAX_DESCRIPTOR_SETS = 16;
 
     protected EntityShaderProgram(VulkanContext context, RenderPass renderPass) {
-        int requiredSampledImages = MATERIAL_TEXTURE_CAPACITY * 4 + 5; // material channels + sky view + shadow cascades + backdrop coverage
-        int maxPerStage = context.getPhysicalDevice().getProperties().limits().maxPerStageDescriptorSampledImages();
-        if (maxPerStage < requiredSampledImages) {
-            throw new IllegalStateException("Device supports only " + maxPerStage
-                + " per-stage sampled images; bindless world materials require " + requiredSampledImages);
-        }
+        validateDescriptorLimits(context);
         super(context, renderPass);
+    }
+
+    /**
+     * Validates the exact static descriptor layouts below before pipeline construction.
+     * Combined image samplers count against both sampler and sampled-image limits; every
+     * descriptor also counts against the per-stage resource total.
+     */
+    private static void validateDescriptorLimits(VulkanContext context) {
+        var limits = context.getPhysicalDevice().getProperties().limits();
+
+        int worldCombined = MATERIAL_TEXTURE_CAPACITY * 4 + 5;
+        int worldFragmentResources = worldCombined + 3;
+        require(limits.maxPerStageDescriptorSamplers(), worldCombined, "fragment samplers (world)");
+        require(limits.maxPerStageDescriptorSampledImages(), worldCombined, "fragment sampled images (world)");
+        require(limits.maxPerStageDescriptorUniformBuffers(), 2, "fragment uniform buffers (world)");
+        require(limits.maxPerStageDescriptorStorageBuffers(), 1, "fragment storage buffers (world)");
+        require(limits.maxPerStageResources(), worldFragmentResources, "fragment descriptor resources (world)");
+        require(limits.maxPerStageDescriptorUniformBuffers(), 2, "vertex uniform buffers (world)");
+        require(limits.maxPerStageResources(), 2, "vertex descriptor resources (world)");
+        require(limits.maxDescriptorSetSamplers(), worldCombined, "descriptor-set samplers (world)");
+        require(limits.maxDescriptorSetSampledImages(), worldCombined, "descriptor-set sampled images (world)");
+        require(limits.maxDescriptorSetUniformBuffers(), 2, "descriptor-set uniform buffers (world)");
+        require(limits.maxDescriptorSetStorageBuffers(), 1, "descriptor-set storage buffers (world)");
+
+        int lightCombined = 12;
+        int lightResources = lightCombined + 4 + 2 + 1;
+        require(limits.maxPerStageDescriptorSamplers(), lightCombined, "fragment samplers (lighting)");
+        require(limits.maxPerStageDescriptorSampledImages(), lightCombined, "fragment sampled images (lighting)");
+        require(limits.maxPerStageDescriptorUniformBuffers(), 2, "fragment uniform buffers (lighting)");
+        require(limits.maxPerStageDescriptorStorageBuffers(), 1, "fragment storage buffers (lighting)");
+        require(limits.maxPerStageDescriptorInputAttachments(), 4, "fragment input attachments (lighting)");
+        require(limits.maxPerStageResources(), lightResources, "fragment descriptor resources (lighting)");
+        require(limits.maxDescriptorSetSamplers(), lightCombined, "descriptor-set samplers (lighting)");
+        require(limits.maxDescriptorSetSampledImages(), lightCombined, "descriptor-set sampled images (lighting)");
+        require(limits.maxDescriptorSetUniformBuffers(), 2, "descriptor-set uniform buffers (lighting)");
+        require(limits.maxDescriptorSetStorageBuffers(), 1, "descriptor-set storage buffers (lighting)");
+        require(limits.maxDescriptorSetInputAttachments(), 4, "descriptor-set input attachments (lighting)");
+    }
+
+    private static void require(int available, int required, String description) {
+        if (available < required) {
+            throw new IllegalStateException("Device supports only " + available + " " + description
+                + "; the deferred world renderer requires " + required);
+        }
     }
 
     @Override
@@ -270,11 +310,12 @@ public class EntityShaderProgram extends ShaderProgram {
                     .addAttributes(1, VK11.VK_FORMAT_R32G32B32_SFLOAT, 12)
                     .addAttributes(2, VK11.VK_FORMAT_R32G32_SFLOAT, 24)
                     .addAttributes(7, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 32))
-                .addBinding(new VertexInputState.VertexInputBindingDescription(1, 64, VK11.VK_VERTEX_INPUT_RATE_INSTANCE)
+                .addBinding(new VertexInputState.VertexInputBindingDescription(1, InstanceLayout.GPU_INSTANCE_BYTES, VK11.VK_VERTEX_INPUT_RATE_INSTANCE)
                     .addAttributes(3, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 0)
                     .addAttributes(4, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 16)
                     .addAttributes(5, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 32)
-                    .addAttributes(6, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 48)))
+                    .addAttributes(6, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 48)
+                    .addAttributes(8, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 64)))
             .setViewportState(new ViewportState()
                 .addViewport(new ViewportState.Viewport(0, 0, surface.getSurfaceExtent().width(), surface.getSurfaceExtent().height(), 0.0f, 1.0f))
                 .addScissors(new ViewportState.Scissor(0, 0, surface.getSurfaceExtent().width(), surface.getSurfaceExtent().height())))
@@ -293,7 +334,7 @@ public class EntityShaderProgram extends ShaderProgram {
                 .setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
             .setColorBlendState(blend)
             .setPushConstantRange(new PushConstantRange[]{
-                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40)})
+                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 44)})
             .addDynamicState(VK11.VK_DYNAMIC_STATE_DEPTH_BIAS)
             .setDescriptorSetLayouts(descriptorSetLayouts)
             .setRenderPass(renderPass)
@@ -324,7 +365,7 @@ public class EntityShaderProgram extends ShaderProgram {
                     .addAttributes(1, VK11.VK_FORMAT_R32G32B32_SFLOAT, 12)
                     .addAttributes(2, VK11.VK_FORMAT_R32G32_SFLOAT, 24)
                     .addAttributes(7, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 32))
-                .addBinding(new VertexInputState.VertexInputBindingDescription(1, 64, VK11.VK_VERTEX_INPUT_RATE_INSTANCE)
+                .addBinding(new VertexInputState.VertexInputBindingDescription(1, InstanceLayout.GPU_INSTANCE_BYTES, VK11.VK_VERTEX_INPUT_RATE_INSTANCE)
                     .addAttributes(3, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 0)
                     .addAttributes(4, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 16)
                     .addAttributes(5, VK11.VK_FORMAT_R32G32B32A32_SFLOAT, 32)
@@ -348,7 +389,7 @@ public class EntityShaderProgram extends ShaderProgram {
                 .setDepthCompareOp(VK11.VK_COMPARE_OP_GREATER))
             .setColorBlendState(blend)
             .setPushConstantRange(new PushConstantRange[]{
-                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 40)})
+                new PushConstantRange(VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 44)})
             .addDynamicState(VK11.VK_DYNAMIC_STATE_DEPTH_BIAS)
             .setDescriptorSetLayouts(new DescriptorSetLayout[]{descriptorSetLayouts[0], skinnedLayout})
             .setRenderPass(renderPass)

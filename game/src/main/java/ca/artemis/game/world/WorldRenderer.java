@@ -12,6 +12,8 @@ import org.lwjgl.vulkan.VK11;
 import org.lwjgl.vulkan.VkCommandBuffer;
 
 import ca.artemis.engine.render.RenderingEngine;
+import ca.artemis.engine.render.scene.InstanceLayout;
+import ca.artemis.engine.render.scene.InstanceStreamStats;
 import ca.artemis.engine.render.scene.RecordStats;
 import ca.artemis.vulkan.api.commands.SecondaryCommandBuffer;
 import ca.artemis.vulkan.api.context.VulkanMemoryAllocator;
@@ -29,6 +31,8 @@ import ca.artemis.engine.render.vulkan.ShaderProgram;
  * rewrites the visible subset into this frame's mapped buffer.
  */
 public class WorldRenderer {
+
+    public static final float VEGETATION_FADE_DISTANCE = Float.parseFloat(System.getProperty("artemis.vegetationFadeDistance", "150"));
 
     /** Distance (world units) at which an instance switches to its LOD1 mesh. */
     public static final float LOD_DISTANCE = 2200.0f;
@@ -59,15 +63,35 @@ public class WorldRenderer {
     private FloatBuffer[] instanceViews;
     private long[] instanceAllocations;
 
-    // shadow caster streams: [frame][cascade]; lod0 grows up from 0, lod1 grows down from SHADOW_CAP
+    // shadow caster streams: [frame][cascade]; lod0 grows up from 0, lod1 grows down from shadowStreamCapacityInstances
     public static final int SHADOW_CASCADES = 3;
-    private static final int SHADOW_CAP = 150_000;
+    private static final int[] CONFIGURED_SHADOW_CAPS = parseShadowCaps();
+
+    private static int[] parseShadowCaps() {
+        String configured = System.getProperty("artemis.shadowInstanceStreamCapacity", "65536,131072,262144");
+        String[] parts = configured.split(",");
+        int[] caps = new int[SHADOW_CASCADES];
+        try {
+            if (parts.length == 1) {
+                java.util.Arrays.fill(caps, Integer.parseInt(parts[0].trim()));
+            } else {
+                for (int i = 0; i < caps.length; i++) caps[i] = Integer.parseInt(parts[i].trim());
+            }
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("artemis.shadowInstanceStreamCapacity must be one integer or one per cascade", e);
+        }
+        return caps;
+    }
     private VulkanBuffer[][] shadowBuffers;
     private FloatBuffer[][] shadowViews;
     private long[][] shadowAllocations;
     private Span[][][] shadowSpans;     // [frame][cascade][meshSet * 2 + lod]
     private int totalInstances;
     private int streamCapacityInstances;
+    private final int[] shadowStreamCapacityInstances = new int[SHADOW_CASCADES];
+    private volatile int visibleStreamUsed;
+    private volatile int visibleStreamOverflow;
+    private volatile boolean visibleStreamSaturated;
     private final int[] levelInstanceCount = new int[SPAN_STRIDE];
     private final int[] spanWriteCount = new int[SPAN_STRIDE];
 
@@ -98,11 +122,11 @@ public class WorldRenderer {
             // LOD chains can emit both sides of a crossfade; single-level chains emit at most one copy.
             requiredInstances += (renderLevels(ms) != null ? 2L : 1L) * ms.instanceCount;
         }
-        int configuredCapacity = Integer.getInteger("artemis.instanceStreamCapacity", 131_072);
+        int configuredCapacity = Integer.getInteger("artemis.instanceStreamCapacity", 262_144);
         streamCapacityInstances = configuredCapacity <= 0
             ? (int) Math.min(Integer.MAX_VALUE, requiredInstances)
             : (int) Math.min(requiredInstances, configuredCapacity);
-        int floats = streamCapacityInstances * 16;
+        int floats = streamCapacityInstances * InstanceLayout.GPU_INSTANCE_FLOATS;
         instanceBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
         instanceViews = new FloatBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
         instanceAllocations = new long[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
@@ -120,6 +144,7 @@ public class WorldRenderer {
             instanceAllocations[f] = instanceBuffers[f].getAllocationHandle();
         }
         int frames = RenderingEngine.MAX_FRAMES_IN_FLIGHT;
+        for (int c = 0; c < SHADOW_CASCADES; c++) shadowStreamCapacityInstances[c] = Math.max(1, CONFIGURED_SHADOW_CAPS[c]);
         shadowBuffers = new VulkanBuffer[frames][SHADOW_CASCADES];
         shadowViews = new FloatBuffer[frames][SHADOW_CASCADES];
         shadowAllocations = new long[frames][SHADOW_CASCADES];
@@ -127,12 +152,12 @@ public class WorldRenderer {
         for (int f = 0; f < frames; f++) {
             for (int c = 0; c < SHADOW_CASCADES; c++) {
                 shadowBuffers[f][c] = new VulkanBuffer.Builder()
-                    .setLength(SHADOW_CAP * 16).setSize(4)
+                    .setLength(shadowStreamCapacityInstances[c] * InstanceLayout.GPU_INSTANCE_FLOATS).setSize(4)
                     .setBufferUsage(VK11.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
                     .setMemoryIntent(MemoryIntent.HOST_VISIBLE)
                     .build(allocator);
                 Vma.vmaMapMemory(allocator.getHandle(), shadowBuffers[f][c].getAllocationHandle(), pps);
-                shadowViews[f][c] = pps.getFloatBuffer(0, SHADOW_CAP * 16);
+                shadowViews[f][c] = pps.getFloatBuffer(0, shadowStreamCapacityInstances[c] * InstanceLayout.GPU_INSTANCE_FLOATS);
                 shadowAllocations[f][c] = shadowBuffers[f][c].getAllocationHandle();
                 for (int i = 0; i < shadowSpans[f][c].length; i++) shadowSpans[f][c][i] = new Span();
             }
@@ -212,10 +237,10 @@ public class WorldRenderer {
                 scannedCells++;
                 for (int i = iBeg; i < iEnd; i++) {
                     scannedInstances++;
-                    int src = i * 20;
+                    int src = i * InstanceLayout.CPU_INSTANCE_FLOATS;
                     // world-space bounds center + radius (precomputed at load)
-                    float px = inst[src+16], py = inst[src+17], pz = inst[src+18];
-                    float radius = inst[src+19];
+                    float px = inst[src + InstanceLayout.BOUNDS_CENTER], py = inst[src + InstanceLayout.BOUNDS_CENTER + 1], pz = inst[src + InstanceLayout.BOUNDS_CENTER + 2];
+                    float radius = inst[src + InstanceLayout.BOUNDS_RADIUS];
 
                     // world -> view space (rotation+translation part of view matrix)
                     float vx = view[0]*px + view[4]*py + view[8]*pz + view[12];
@@ -239,8 +264,8 @@ public class WorldRenderer {
                     float d2 = dx*dx + dy*dy + dz*dz;
                     if (ms.paintedVegetation) {
                         // The color and shadow shaders both fade painted vegetation to zero at
-                        // 150 m. Do not compact or draw instances that cannot contribute a pixel.
-                        float grassLimit = 150f + radius;
+                        // the configured distance. Do not compact or draw instances that cannot contribute a pixel.
+                        float grassLimit = VEGETATION_FADE_DISTANCE + radius;
                         if (d2 >= grassLimit * grassLimit) continue;
                     }
                     if (levels != null) {
@@ -303,7 +328,7 @@ public class WorldRenderer {
                     count = levelInstanceCount[lv];
                 }
                 int writable = Math.min(count, streamCapacityInstances - streamCursor);
-                sp[base + lv].offset = streamCursor * 16;
+                sp[base + lv].offset = streamCursor * InstanceLayout.GPU_INSTANCE_FLOATS;
                 sp[base + lv].count = writable;
                 streamCursor += writable;
                 streamOverflow += count - writable;
@@ -312,24 +337,24 @@ public class WorldRenderer {
 
             for (int vi = 0; vi < ms.visibleCount; vi++) {
                 int i = ms.visibleIndices[vi];
-                int src = i * 20;
+                int src = i * InstanceLayout.CPU_INSTANCE_FLOATS;
                 if (levels != null) {
                     int cur = ms.lodState[i];
                     int from = ms.lodFadeFrom[i];
                     float prog = from >= 0 ? Math.min(1f, (now - ms.lodFadeStart[i]) / FADE_SECONDS) : 1f;
                     int dstSpan = base + cur;
                     if (spanWriteCount[cur] < sp[dstSpan].count) {
-                        int slot = sp[dstSpan].offset + spanWriteCount[cur] * 16;
-                        out.put(slot, inst, src, 16);
-                        out.put(slot + 3, from >= 0 ? 1f + prog : 0f);
+                        int slot = sp[dstSpan].offset + spanWriteCount[cur] * InstanceLayout.GPU_INSTANCE_FLOATS;
+                        out.put(slot, inst, src, InstanceLayout.GPU_INSTANCE_FLOATS);
+                        out.put(slot + InstanceLayout.META_FADE, from >= 0 ? 1f + prog : 0f);
                         spanWriteCount[cur]++;
                     }
                     if (from >= 0) {
                         dstSpan = base + from;
                         if (spanWriteCount[from] < sp[dstSpan].count) {
-                            int slot = sp[dstSpan].offset + spanWriteCount[from] * 16;
-                            out.put(slot, inst, src, 16);
-                            out.put(slot + 3, -(1f + prog));
+                            int slot = sp[dstSpan].offset + spanWriteCount[from] * InstanceLayout.GPU_INSTANCE_FLOATS;
+                            out.put(slot, inst, src, InstanceLayout.GPU_INSTANCE_FLOATS);
+                            out.put(slot + InstanceLayout.META_FADE, -(1f + prog));
                             spanWriteCount[from]++;
                         }
                     }
@@ -337,8 +362,8 @@ public class WorldRenderer {
                     int spanIndex = ms.drawKind[i] - 1;
                     int dstSpan = base + spanIndex;
                     if (spanWriteCount[spanIndex] < sp[dstSpan].count) {
-                        int slot = sp[dstSpan].offset + spanWriteCount[spanIndex] * 16;
-                        out.put(slot, inst, src, 16);
+                        int slot = sp[dstSpan].offset + spanWriteCount[spanIndex] * InstanceLayout.GPU_INSTANCE_FLOATS;
+                        out.put(slot, inst, src, InstanceLayout.GPU_INSTANCE_FLOATS);
                         spanWriteCount[spanIndex]++;
                     }
                 }
@@ -352,6 +377,9 @@ public class WorldRenderer {
 
         // ensure GPU sees the writes (CPU_TO_GPU may be non-coherent)
         Vma.vmaFlushAllocation(allocator.getHandle(), instanceAllocations[frameIndex], 0, VK11.VK_WHOLE_SIZE);
+        visibleStreamUsed = streamCursor;
+        visibleStreamOverflow = streamOverflow;
+        visibleStreamSaturated = streamOverflow != 0 || streamFullyOccupied;
 
         classifyNanos += System.nanoTime() - t0;
         if (++classifyFrames % 300 == 0) {
@@ -372,7 +400,10 @@ public class WorldRenderer {
      * original meshes stack hidden underside sheets (notably thatch) just above some
      * outer sheets, and rendering both sides lets those hidden sheets win depth.
      */
+    private static final boolean STATIC_BACKFACE_CULL = Boolean.parseBoolean(System.getProperty("artemis.staticCull", "true"));
+
     static boolean twoSidedRange(MeshSet ms, Material material, int lod) {
+        if (!STATIC_BACKFACE_CULL) return true;
         if (ms.paintedVegetation) return true;
         if ((material.graphMode & (16 | 64 | 128)) != 0) return true;
         if (ms.treeLevels != null) return lod == ms.treeMeshCount;
@@ -495,7 +526,7 @@ public class WorldRenderer {
         LongBuffer pBuffers = stack.callocLong(2);
         LongBuffer pOffsets = stack.callocLong(2);
         LongBuffer pSet = stack.callocLong(1);
-        FloatBuffer pc = stack.callocFloat(10);
+        FloatBuffer pc = stack.callocFloat(11);
         RecordStats stats = new RecordStats();
 
       for (int blendPass = 0; blendPass < 2; blendPass++) {
@@ -569,6 +600,7 @@ public class WorldRenderer {
                     pc.put(7, material.uvScales[3]);
                     pc.put(8, material.graphMode | ms.graphModeBits);
                     pc.put(9, g.rangeMaterial[r]);
+                    pc.put(10, VEGETATION_FADE_DISTANCE);
                     VK11.vkCmdPushConstants(cb.getCommandBuffer(), layout,
                         VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
                     VK11.vkCmdDrawIndexed(cb.getCommandBuffer(), g.rangeCount[r], span.count,
@@ -597,14 +629,15 @@ public class WorldRenderer {
     /**
      * Collect shadow casters for one cascade: instances whose bounding sphere intersects the
      * cascade's orthographic box. lv = light view matrix (column-major), the box covers
-     * |x|,|y| <= half and light-space distance d = -z in [0, dFar]. Small instances (< minRadius)
+     * |x|,|y| <= half and light-space distance d = -z in [dNear, dFar]. Small instances (< minRadius)
      * are skipped; cascades >= 1 use LOD1 where available. Impostors never cast shadows.
      */
-    public void classifyShadow(int frame, int cascade, float[] lv, float half, float dFar, float minRadius,
+    public void classifyShadow(int frame, int cascade, float[] lv, float half, float dNear, float dFar, float minRadius,
                                float camX, float camY, float camZ) {
         FloatBuffer out = shadowViews[frame][cascade];
         Span[] sp = shadowSpans[frame][cascade];
-        int front = 0, back = SHADOW_CAP * 16;
+        int cascadeCapacityFloats = shadowStreamCapacityInstances[cascade] * InstanceLayout.GPU_INSTANCE_FLOATS;
+        int front = 0, back = cascadeCapacityFloats;
         int scannedCells = 0, scannedInstances = 0, overflow = 0;
         for (int mi = 0; mi < meshSets.size(); mi++) {
             MeshSet ms = meshSets.get(mi);
@@ -622,34 +655,34 @@ public class WorldRenderer {
                 int iBeg = 0, iEnd = ms.instanceCount;
                 if (ms.cellFirst != null) {
                     float cpx = ms.cellSphere[c*4], cpy = ms.cellSphere[c*4+1], cpz = ms.cellSphere[c*4+2], cr = ms.cellSphere[c*4+3];
-                    if (!inLightBox(lv, cpx, cpy, cpz, cr, half, dFar)) continue;
+                    if (!inLightBox(lv, cpx, cpy, cpz, cr, half, dNear, dFar)) continue;
                     iBeg = ms.cellFirst[c]; iEnd = iBeg + ms.cellCount[c];
                 }
                 scannedCells++;
                 for (int i = iBeg; i < iEnd; i++) {
                     scannedInstances++;
-                    int s = i * 20;
-                    float px = inst[s+16], py = inst[s+17], pz = inst[s+18], r = inst[s+19];
+                    int s = i * InstanceLayout.CPU_INSTANCE_FLOATS;
+                    float px = inst[s + InstanceLayout.BOUNDS_CENTER], py = inst[s + InstanceLayout.BOUNDS_CENTER + 1], pz = inst[s + InstanceLayout.BOUNDS_CENTER + 2], r = inst[s + InstanceLayout.BOUNDS_RADIUS];
                     if (r < minRadius) continue;
-                    if (!inLightBox(lv, px, py, pz, r, half, dFar)) continue;
+                    if (!inLightBox(lv, px, py, pz, r, half, dNear, dFar)) continue;
                     if (ms.paintedVegetation) {
                         float dx = px - camX, dy = py - camY, dz = pz - camZ;
-                        float grassLimit = 150f + r;
+                        float grassLimit = VEGETATION_FADE_DISTANCE + r;
                         if (dx*dx + dy*dy + dz*dz >= grassLimit * grassLimit) continue;
                     }
-                    if (front + 16 > back - 16) { overflow++; continue; } // stream full
+                    if (front + InstanceLayout.GPU_INSTANCE_FLOATS > back) { overflow++; continue; } // stream full
                     boolean useLod1 = false;
                     if (hasLod1) {
                         float dx = px - camX, dy = py - camY, dz = pz - camZ;
                         useLod1 = cascade >= 1 || r * r < LOD_SCREEN_RATIO * LOD_SCREEN_RATIO * (dx*dx + dy*dy + dz*dz);
                     }
                     if (useLod1) {
-                        back -= 16;
-                        out.put(back, inst, s, 16);
+                        back -= InstanceLayout.GPU_INSTANCE_FLOATS;
+                        out.put(back, inst, s, InstanceLayout.GPU_INSTANCE_FLOATS);
                         cnt1++;
                     } else {
-                        out.put(front, inst, s, 16);
-                        front += 16;
+                        out.put(front, inst, s, InstanceLayout.GPU_INSTANCE_FLOATS);
+                        front += InstanceLayout.GPU_INSTANCE_FLOATS;
                         cnt0++;
                     }
                 }
@@ -658,17 +691,17 @@ public class WorldRenderer {
             sp[mi * 2 + 1].offset = back; sp[mi * 2 + 1].count = cnt1;
         }
         Vma.vmaFlushAllocation(allocator.getHandle(), shadowAllocations[frame][cascade], 0, VK11.VK_WHOLE_SIZE);
-        shadowStreamUsed[cascade] = front / 16 + (SHADOW_CAP * 16 - back) / 16;
+        shadowStreamUsed[cascade] = front / InstanceLayout.GPU_INSTANCE_FLOATS + (cascadeCapacityFloats - back) / InstanceLayout.GPU_INSTANCE_FLOATS;
         shadowStreamOverflow[cascade] = overflow;
         shadowScannedInstances[cascade] = scannedInstances;
         shadowScannedCells[cascade] = scannedCells;
     }
 
-    private static boolean inLightBox(float[] lv, float px, float py, float pz, float r, float half, float dFar) {
+    private static boolean inLightBox(float[] lv, float px, float py, float pz, float r, float half, float dNear, float dFar) {
         float xl = lv[0]*px + lv[4]*py + lv[8]*pz  + lv[12];
         float yl = lv[1]*px + lv[5]*py + lv[9]*pz  + lv[13];
         float d = -(lv[2]*px + lv[6]*py + lv[10]*pz + lv[14]);
-        return Math.abs(xl) <= half + r && Math.abs(yl) <= half + r && d + r >= 0 && d - r <= dFar;
+        return Math.abs(xl) <= half + r && Math.abs(yl) <= half + r && d + r >= dNear && d - r <= dFar;
     }
 
     /** Record the depth-only caster draws for one cascade (inline into the shadow render pass). */
@@ -680,7 +713,7 @@ public class WorldRenderer {
         LongBuffer pBuffers = stack.callocLong(2);
         LongBuffer pOffsets = stack.callocLong(2);
         LongBuffer pSet = stack.callocLong(1);
-        FloatBuffer pc = stack.callocFloat(19);
+        FloatBuffer pc = stack.callocFloat(20);
         for (int i = 0; i < 16; i++) pc.put(i, lightVP[i]);
 
         VK11.vkCmdBindPipeline(cb, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.getHandle());
@@ -717,6 +750,7 @@ public class WorldRenderer {
                         pc.put(16, alphaRef);
                         pc.put(17, material.graphMode);
                         pc.put(18, mat);
+                        pc.put(19, VEGETATION_FADE_DISTANCE);
                         VK11.vkCmdPushConstants(cb, layout, VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
                         lastAlphaRef = alphaRef;
                         lastGraphMode = material.graphMode;
@@ -730,7 +764,7 @@ public class WorldRenderer {
         }
         if (++shadowStatFrames[cascade] % 120 == 0) {
             System.out.printf("[shadow] cascade %d: draws=%d instances=%d tris=%.2fM stream=%d/%d overflow=%d scanned=%d in %d cells%n",
-                cascade, sDraws, sInst, sTris / 1e6, shadowStreamUsed[cascade], SHADOW_CAP,
+                cascade, sDraws, sInst, sTris / 1e6, shadowStreamUsed[cascade], shadowStreamCapacityInstances[cascade],
                 shadowStreamOverflow[cascade], shadowScannedInstances[cascade], shadowScannedCells[cascade]);
         }
     }
@@ -741,6 +775,14 @@ public class WorldRenderer {
     private final int[] shadowScannedInstances = new int[SHADOW_CASCADES];
     private final int[] shadowScannedCells = new int[SHADOW_CASCADES];
 
+    public InstanceStreamStats visibleStreamStats() {
+        return new InstanceStreamStats(visibleStreamUsed, streamCapacityInstances, visibleStreamOverflow, visibleStreamSaturated);
+    }
+
+    public InstanceStreamStats shadowStreamStats(int cascade) {
+        int overflow = shadowStreamOverflow[cascade];
+        return new InstanceStreamStats(shadowStreamUsed[cascade], shadowStreamCapacityInstances[cascade], overflow, overflow != 0);
+    }
 
     public void close() {
         if (shadowBuffers != null) {

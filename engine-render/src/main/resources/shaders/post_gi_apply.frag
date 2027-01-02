@@ -105,6 +105,13 @@ void main() {
     vec4 gi = upsampleGi(fragTexCoord, centerDistance, normal);
 
     float ambientShare = clamp(scene.a, 0.0, 1.0);
+    if (pc.debug > 4.5) {
+        // Exact reversed-Z depth probe used for culling/rasterization identity comparisons.
+        // Identical input depths quantize identically in the HDR capture; differing depths
+        // almost always remain distinguishable in at least the red channel.
+        outColour = vec4(depth, depth, depth, 1.0);
+        return;
+    }
     if (pc.debug > 3.5) {
         vec3 reconstructed = viewPosition(fragTexCoord, depth);
         vec2 roundtrip = projectUv(reconstructed);

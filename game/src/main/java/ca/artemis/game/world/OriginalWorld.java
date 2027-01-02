@@ -9,6 +9,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkQueue;
 
+import ca.artemis.engine.render.scene.InstanceStreamStats;
 import ca.artemis.engine.render.scene.RecordStats;
 import ca.artemis.engine.render.scene.RenderTexture;
 import ca.artemis.engine.render.scene.RenderWorld;
@@ -86,6 +87,21 @@ public class OriginalWorld implements RenderWorld {
     }
 
     @Override
+    public InstanceStreamStats getVisibleInstanceStreamStats() {
+        return renderer.visibleStreamStats();
+    }
+
+    @Override
+    public int getShadowInstanceStreamCount() {
+        return WorldRenderer.SHADOW_CASCADES;
+    }
+
+    @Override
+    public InstanceStreamStats getShadowInstanceStreamStats(int cascade) {
+        return renderer.shadowStreamStats(cascade);
+    }
+
+    @Override
     public RecordStats record(MemoryStack stack, SecondaryCommandBuffer commandBuffer, ShaderProgram shaderProgram,
             DescriptorSet[] frameSets, int frameIndex, float time, int passMask) {
         return renderer.record(stack, commandBuffer, shaderProgram, frameSets, frameIndex, time, passMask);
@@ -98,9 +114,9 @@ public class OriginalWorld implements RenderWorld {
     }
 
     @Override
-    public void classifyShadow(int frame, int cascade, float[] lightView, float halfExtent, float depthRange,
+    public void classifyShadow(int frame, int cascade, float[] lightView, float halfExtent, float nearDepth, float farDepth,
             float minRadius, float camX, float camY, float camZ) {
-        renderer.classifyShadow(frame, cascade, lightView, halfExtent, depthRange, minRadius, camX, camY, camZ);
+        renderer.classifyShadow(frame, cascade, lightView, halfExtent, nearDepth, farDepth, minRadius, camX, camY, camZ);
     }
 
     @Override

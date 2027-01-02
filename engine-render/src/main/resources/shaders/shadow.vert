@@ -23,6 +23,8 @@ layout(push_constant) uniform PC {
     mat4 lightVP;
     float alphaRef;
     float graphMode;
+    float materialIndex;
+    float grassFadeDistance;
 } pc;
 
 layout(location = 0) out vec2 vUV;
@@ -32,13 +34,9 @@ void main() {
     mat4 im = mat4(inInst0, inInst1, inInst2, inInst3);
     vec3 localPos = inPos;
     int graphMode = int(pc.graphMode + 0.5);
-    // Painted grass uses those bottom-row slots for its instance tint in the color
-    // pass. They are metadata, not part of the affine transform.
-    im[0].w = 0.0;
-    im[1].w = 0.0;
-    im[2].w = 0.0;
+    float grassFadeDistance = max(pc.grassFadeDistance, 0.001);
     vGrassFade = (graphMode & 32) != 0
-        ? 1.0 - smoothstep(50.0, 150.0, distance(im[3].xyz, ubo.camPos.xyz))
+        ? 1.0 - smoothstep(grassFadeDistance / 3.0, grassFadeDistance, distance(im[3].xyz, ubo.camPos.xyz))
         : 1.0;
     if ((graphMode & 128) != 0) {
         // Legacy tree cards: the shadow silhouette has to use the same camera-plane

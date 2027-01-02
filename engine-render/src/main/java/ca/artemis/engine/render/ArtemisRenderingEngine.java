@@ -27,6 +27,7 @@ import ca.artemis.debug.DebugResourceInfo;
 import ca.artemis.engine.core.Window;
 import ca.artemis.engine.render.entity.EntityRenderData;
 import ca.artemis.engine.render.entity.EntityRenderer;
+import ca.artemis.engine.render.scene.InstanceStreamStats;
 import ca.artemis.engine.render.entity.LocalLights;
 import ca.artemis.engine.render.swapchain.SwapchainRenderer;
 import ca.artemis.engine.render.post.PostRenderer;
@@ -303,8 +304,25 @@ public class ArtemisRenderingEngine extends RenderingEngine {
     private DebugRenderStats getDebugStats() {
         int width = context.getSurfaceSupportDetails().getSurfaceExtent().width();
         int height = context.getSurfaceSupportDetails().getSurfaceExtent().height();
+        DebugRenderStats.InstanceStreamStats visibleStream = DebugRenderStats.InstanceStreamStats.empty();
+        List<DebugRenderStats.InstanceStreamStats> shadowStreams = List.of();
+        EntityRenderData entityData = entityRenderer.getRenderData();
+        if (entityData != null && entityData.getWorld() != null) {
+            var world = entityData.getWorld();
+            visibleStream = debugStreamStats(world.getVisibleInstanceStreamStats());
+            int cascadeCount = Math.max(0, world.getShadowInstanceStreamCount());
+            shadowStreams = new ArrayList<>(cascadeCount);
+            for (int cascade = 0; cascade < cascadeCount; cascade++) {
+                shadowStreams.add(debugStreamStats(world.getShadowInstanceStreamStats(cascade)));
+            }
+        }
         return new DebugRenderStats(renderedFrames, acquiredImages, successfulPresents, 0,
-            swapchainRecreations, width, height, false);
+            swapchainRecreations, width, height, false, visibleStream, shadowStreams);
+    }
+
+    private static DebugRenderStats.InstanceStreamStats debugStreamStats(InstanceStreamStats stats) {
+        if (stats == null) return DebugRenderStats.InstanceStreamStats.empty();
+        return new DebugRenderStats.InstanceStreamStats(stats.used(), stats.capacity(), stats.overflow(), stats.saturated());
     }
 
     private static String absolutePathString(Path path) {
