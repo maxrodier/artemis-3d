@@ -1,6 +1,10 @@
 package ca.artemis.game.world;
 
-/** Plain-java regression runner for world draw pipeline selection. */
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+/** JUnit regression suite for world draw pipeline selection. */
 public class WorldRendererTests {
     private static int failed, passed;
 
@@ -9,7 +13,9 @@ public class WorldRendererTests {
         System.out.println((ok ? "PASS " : "FAIL ") + name + (ok ? "" : "  " + detail));
     }
 
-    public static void main(String[] args) {
+    static int run() {
+        passed = 0;
+        failed = 0;
         MeshSet solidSet = new MeshSet();
         Material solid = new Material();
         solid.maskRef = 0.5f; // static alpha-tested cards still use the one-sided architecture pipeline
@@ -39,6 +45,11 @@ public class WorldRendererTests {
         check("octahedral impostor cards remain two-sided", WorldRenderer.twoSidedRange(impostorSet, solid, 2), "classified culled");
 
         System.out.println("WorldRendererTests: " + passed + " passed, " + failed + " failed");
-        if (failed > 0) System.exit(1);
+        return failed;
+    }
+
+    @Test
+    void worldRendererRegressionSuite() {
+        assertEquals(0, run());
     }
 }

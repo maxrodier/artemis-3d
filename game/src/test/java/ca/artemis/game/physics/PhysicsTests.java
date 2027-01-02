@@ -1,9 +1,10 @@
 package ca.artemis.game.physics;
 
-/**
- * Synthetic-geometry tests for the capsule mover (hand-built soups, no assets needed).
- * Run: java -cp game/target/classes:game/target/test-classes ca.artemis.game.physics.PhysicsTests
- */
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+/** Synthetic-geometry JUnit tests for the capsule mover (hand-built soups, no assets needed). */
 public class PhysicsTests {
 
     static int passed, failed;
@@ -33,7 +34,9 @@ public class PhysicsTests {
         for (int i = 0; i < n; i++) m.step(b, vx, vy, DT);
     }
 
-    public static void main(String[] args) {
+    static int run() {
+        passed = 0;
+        failed = 0;
         // 1. fall and land
         {
             TriangleSoup s = ground(); CharacterMover m = new CharacterMover(s);
@@ -193,6 +196,11 @@ public class PhysicsTests {
             check("capsule height is clamped to at least 2 radii", m.radius() == 0.8f && Math.abs(m.height() - 1.6f) < 1e-6f, "");
         }
         System.out.println(passed + " passed, " + failed + " failed");
-        if (failed > 0) System.exit(1);
+        return failed;
+    }
+
+    @Test
+    void physicsRegressionSuite() {
+        assertEquals(0, run());
     }
 }

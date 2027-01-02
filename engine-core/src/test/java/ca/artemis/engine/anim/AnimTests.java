@@ -1,10 +1,10 @@
 package ca.artemis.engine.anim;
 
-/**
- * Plain-java test runner for the anim package (no JUnit in the offline maven repo).
- * Run: java -cp engine-core/target/classes:engine-core/target/test-classes ca.artemis.engine.anim.AnimTests
- * Every expectation is hand-computed.
- */
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+/** JUnit-discovered regression suite for the anim package; every expectation is hand-computed. */
 public class AnimTests {
 
     static int passed = 0, failed = 0;
@@ -56,7 +56,9 @@ public class AnimTests {
         return Skeleton.build(names, parents, pos, rot, i -> names[i].equals("armHelper"));
     }
 
-    public static void main(String[] args) {
+    static int run() {
+        passed = 0;
+        failed = 0;
         Skeleton skel = buildTestSkel();
 
         // --- collapse structure ---
@@ -179,8 +181,11 @@ public class AnimTests {
         near(prod[14], 33f, 1e-5f, "mul4x4 translation z");
 
         System.out.printf("%n%d passed, %d failed%n", passed, failed);
-        if (failed > 0) {
-            System.exit(1);
-        }
+        return failed;
+    }
+
+    @Test
+    void animationRegressionSuite() {
+        assertEquals(0, run());
     }
 }
