@@ -67,20 +67,7 @@ Run tests:
 mvn test
 ```
 
-Some engine/game tests are plain Java main-class tests rather than JUnit tests:
-
-```bash
-java -cp engine-core/target/classes:engine-core/target/test-classes \
-  ca.artemis.engine.anim.AnimTests
-
-java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
-  ca.artemis.game.physics.PhysicsTests
-
-java -cp game/target/test-classes:game/target/game-0.0.1-SNAPSHOT-jar-with-dependencies.jar \
-  ca.artemis.game.assets.G3PakTests
-```
-
-`G3PakTests` reads the local original Gothic 3 installation and skips archive-dependent checks when it is unavailable.
+The animation, physics, original-asset, world-index, and world-renderer regression suites are JUnit-discovered and run as part of `mvn test`. Asset-dependent suites such as `G3PakTests` read the local original Gothic 3 installation and skip archive-dependent checks when it is unavailable.
 
 ## Running
 
@@ -167,7 +154,7 @@ Do not commit reference captures or proprietary frame content. These comparisons
 
 ## HTTP debug control plane
 
-The default development game assembly includes the optional loopback HTTP debug service through Maven's active-by-default `dev-debug` profile. It binds only to `127.0.0.1`, requires a random per-process token, and writes output only beneath a configured capture directory.
+The default development game assembly includes the optional loopback HTTP debug service through Maven's active-by-default `dev-debug` profile. It binds only to `127.0.0.1`, rejects non-loopback HTTP `Host` headers as DNS-rebinding protection, requires a random per-process token, and writes output only beneath a configured capture directory.
 
 Release artifacts exclude the HTTP transport and its Jackson dependency:
 
@@ -186,7 +173,7 @@ Useful properties:
 -Dartemis.debug.http.token.file=target/artemis-debug/debug-token
 ```
 
-If no port is configured, an ephemeral port is selected and printed at startup. Open `/debug/v1/ui` on that host/port for a browser control page. The static page itself is not secret, but every API operation still requires the token. Read the token from the token file:
+If no port is configured, an ephemeral port is selected and printed at startup. Open `/debug/v1/ui` on that host/port for a browser control page. The static page itself is not secret, but every API operation still requires the token. Tokens are pasted into the page or supplied in the request header; they are not accepted in URLs. Read the token from the token file:
 
 ```bash
 TOKEN=$(cat target/artemis-debug/debug-token)
@@ -261,11 +248,11 @@ curl -X POST \
 - The main camera uses an infinite reversed-Z `D32_SFLOAT` projection: near maps to depth 1, infinity to depth 0, sky is the zero-depth clear, and main-camera depth tests use `GREATER`. CPU culling and fog still use the finite `artemis.farPlane`/world-size distances, so the infinite projection does not change the loaded visibility radius. Orthographic sun-shadow maps intentionally remain standard-Z with `LESS` and a depth clear of 1.
 - Water and original materials with `UseDepthBias` use positive reversed-Z hardware depth bias in the color pass. The fallback if calibrated captures still shimmer is a camera-ray offset in the vertex shader, not a return to standard-Z.
 - Forward water, conventional translucent materials, and additive waterfalls sample the same cascaded sun shadows and authored local lights as the deferred lighting resolve. Sun cascades are shared frame-to-frame GPU resources rather than duplicated per frame in flight; updates are staggered by interval but forced when the snapped cascade centre, size, or light direction changes. Adjacent cascade samples are blended over the outer 15% of cascade 0/1 ranges. Shadow tuning is exposed through `artemis.shadowSplits`, `artemis.shadowUpdate`, `artemis.shadowRadiusScale`, and `artemis.shadowRecenterTexels`.
-- The sun follows the oracle-derived two-hour direction keyframes: the original long day rises at 06:00 and sets at 22:00. The single dominant sun/moon shadow light rotates continuously through the dawn/dusk transition instead of instantaneously flipping between opposite azimuths. At night, moon shadow strength is budgeted by the direct-light share of direct plus sky light rather than remaining at full daytime strength.
+- The sun follows the oracle-derived two-hour direction keyframes: the original long day rises at 06:00 and sets at 22:00. The single dominant shadowed directional light uses the unclamped sun while it is above the horizon and the moon after sunset; there is no artificial 180-degree dawn/dusk azimuth sweep or horizon clamp. Direct light fades continuously through the transition, and moon shadow strength is budgeted by the direct-light share of direct plus sky light rather than remaining at full daytime strength.
 - Local-light selection reserves 16 of the 192 shader slots for temporal fade-out and uses distance hysteresis for the other 176 slots, reducing pop-in/out in dense towns. Tunables are `artemis.lightHysteresis`, `artemis.lightFadeRate`, `artemis.lightFadeSlots`, and `artemis.lightScale`.
-- Bloom is additive rather than mixed against thresholded black, so the bloom strength no longer darkens non-blooming pixels. Exposure adapts from the daylight/base `artemis.exposure` (default 4.2) toward `artemis.nightExposure` (default 18) as sun/sky light fades; disable with `-Dartemis.autoExposure=false`. A small oracle-derived twilight ambient floor (`artemis.nightFloorScale`, default 0.1) supplements the first-order moonlit-sky scattering.
+- Bloom is additive rather than mixed against thresholded black, so the bloom strength no longer darkens non-blooming pixels. Auto exposure is metered from the centre of the pre-exposure HDR scene with dark/bright trimmed histogram filtering and temporal adaptation. The oracle time-of-day exposure is only the reference baseline; the measured view can brighten or darken it by `artemis.exposureBrightenStops`/`artemis.exposureDarkenStops` (default 4 stops each), so interiors and dungeons adapt to viewed brightness while ordinary outdoor daylight/moonlight keep their validated exposure. `artemis.exposure` remains the base calibration (default 4.2), `artemis.nightExposure` the outdoor night baseline (default 18), and `artemis.maxExposure` the adaptive cap (default 64). Reference luminance calibration is `artemis.exposureReferenceDayLog`/`artemis.exposureReferenceNightLog`; adaptation rates are `artemis.exposureBrightenRetention`/`artemis.exposureDarkenRetention`. Disable all adaptation with `-Dartemis.autoExposure=false` or only the meter with `-Dartemis.meteredExposure=false` (the latter uses the time-of-day baseline without scene correction). A small oracle-derived twilight ambient floor (`artemis.nightFloorScale`, default 0.1) supplements the first-order moonlit-sky scattering.
 - The deferred post chain includes a first-pass half-resolution screen-space GI/AO stage: the lit scene is box-filtered to half resolution, neighboring visible surfaces are gathered against the receiving tangent plane, RGB bounce and occlusion are edge-aware filtered separately, then upsampled and applied before bloom/tonemapping. Alpha-tested foliage/cards are marked as thin translucent occluders in the normal attachment so their bounce uses wrap/transmission instead of treating every leaf card as a solid wall.
-- GI tuning is intentionally explicit: `-Dartemis.gi=true`, `artemis.giRadius=2.5`, `artemis.giStrength=8.0`, `artemis.aoStrength=1.0`, `artemis.directGiShare=0.45`, `artemis.directAoShare=0.15`, and `artemis.giDebug=0..4`. The atmosphere ground-albedo stand-in was lowered to `artemis.groundAlbedo=0.3` now that explicit surface bounce exists. Missing versus Adanos remain temporal reprojection/accumulation, sky shelter/cave reach, light-probe shares, capsule visibility, and the exact composite share model.
+- GI tuning is intentionally explicit: `-Dartemis.gi=true`, `artemis.giRadius=2.5`, `artemis.giStrength=8.0`, `artemis.aoStrength=1.0`, `artemis.directGiShare=0.45`, `artemis.directAoShare=0.15`, and `artemis.giDebug=0..5`. The atmosphere ground-albedo stand-in was lowered to `artemis.groundAlbedo=0.3` now that explicit surface bounce exists. Missing versus Adanos remain temporal reprojection/accumulation, sky shelter/cave reach, light-probe shares, capsule visibility, and the exact composite share model.
 - Parallel secondary geometry recording uses one pinned single-thread executor per worker because command pools are thread-confined.
 - The post chain produces an `R16G16B16A16_SFLOAT` composited image. Debug framebuffer captures copy that image into per-frame readback buffers and complete only after the corresponding post-chain fence is observed.
 - Window/swapchain regeneration is supported; validation smoke tests should produce no `[vulkan ...]` validation lines.

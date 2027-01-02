@@ -87,10 +87,10 @@ The persistent CPU-side `MeshSet` instance data still scales with loaded populat
 
 ```text
 CPU MeshSet instance data:
-  1.23m x 20 floats x 4 bytes       approximately 98 MB
+  1.23m x 24 floats x 4 bytes       approximately 118 MB
 ```
 
-The per-frame visible-instance scratch stream no longer scales that way. It is a bounded compaction buffer controlled by `artemis.instanceStreamCapacity` (default 131,072 output instances, about 8 MiB per frame-in-flight), with deterministic overflow accounting. The fixed shadow-caster streams were already bounded at 150,000 instances per cascade and now report occupancy/overflow explicitly. This removes the former hundreds-of-MiB full-world scratch-stream failure mode, but it does not solve resident CPU instance data, geometry, textures, impostors, or scan-time objects.
+The per-frame visible-instance scratch stream no longer scales that way. It is a bounded compaction buffer controlled by `artemis.instanceStreamCapacity` (default 262,144 output instances, about 20 MiB per frame-in-flight at the current 80-byte GPU instance stride), with deterministic overflow accounting. The shadow-caster streams are bounded per cascade at 65,536/131,072/262,144 instances by default and report occupancy/overflow explicitly. This removes the former hundreds-of-MiB full-world scratch-stream failure mode, but it does not solve resident CPU instance data, geometry, textures, impostors, or scan-time objects.
 
 ### Geometry and texture memory are smaller than originally estimated, but still budget-relevant
 
@@ -514,7 +514,8 @@ Validation:
 Implemented:
 
 - the main visible-instance stream is now a bounded contiguous compaction buffer rather than a total-population partition layout;
-- `artemis.instanceStreamCapacity` controls the budget (default 131,072 output instances); zero or negative values select the exact worst-case requirement for the currently loaded fixed region;
+- `artemis.instanceStreamCapacity` controls the budget (default 262,144 output instances); zero or negative values select the exact worst-case requirement for the currently loaded fixed region;
+- `artemis.shadowInstanceStreamCapacity` controls the per-cascade caster budgets (default `65536,131072,262144`); a single integer applies the same budget to every cascade;
 - LOD-chain crossfade copies are included in worst-case sizing, and overflow is counted/reported instead of wrapping or corrupting spans;
 - classification uses a two-pass cull/count/compact structure so all mesh LOD spans are contiguous inside the bounded stream;
 - shadow streams report scanned cells/instances, occupancy, and overflow; coarse sector-cell rejection is active for caster collection;
@@ -610,9 +611,9 @@ Exit criteria:
 
 Painted vegetation needs a dedicated design because it is approximately 86% of full-world placements. The first rule is simple: **grass does not need general sector-scale residency**.
 
-Current high-tier grass is fully faded by 150 m. Vegetation residency should therefore be tied to the active vegetation-quality fade distance plus a streaming margin, not to the much larger static/tree sector radius. Once that rule is applied, most of the million-placement problem disappears from memory and classification concerns.
+Current high-tier grass is fully faded by the configured vegetation fade distance (150 m by default). Vegetation residency should therefore be tied to the active vegetation-quality fade distance plus a streaming margin, not to the much larger static/tree sector radius. Once that rule is applied, most of the million-placement problem disappears from memory and classification concerns.
 
-The full-resident renderer now applies the visibility part of that rule even without streaming: painted vegetation whose bounding sphere is beyond the 150 m zero-visibility distance is rejected during CPU classification before either the visible-instance stream or shadow-caster streams are compacted. This is not a residency or memory-saving mechanism, but it prevents invisible grass from consuming draw, shadow, or stream capacity. In the default spawn validation view it reduced visible source instances from roughly 220k to roughly 21.5k and eliminated main-stream overflow at the 131,072-instance budget.
+The full-resident renderer now applies the visibility part of that rule even without streaming: painted vegetation whose bounding sphere is beyond the configured zero-visibility distance is rejected during CPU classification before either the visible-instance stream or shadow-caster streams are compacted. This is not a residency or memory-saving mechanism, but it prevents invisible grass from consuming draw, shadow, or stream capacity. In the default spawn validation view it reduced visible source instances from roughly 220k to roughly 21.5k and eliminated main-stream overflow at the former 131,072-instance budget.
 
 Tasks:
 
