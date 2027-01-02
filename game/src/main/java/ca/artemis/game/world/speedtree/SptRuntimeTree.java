@@ -22,6 +22,15 @@ public final class SptRuntimeTree {
         public final float[] shades;
         public final int[] indices;
 
+        Part(float[] positions, float[] normals, float[] uvs, float[] centers, float[] shades, int[] indices) {
+            this.positions = positions;
+            this.normals = normals;
+            this.uvs = uvs;
+            this.centers = centers;
+            this.shades = shades;
+            this.indices = indices;
+        }
+
         /** Exact meshes are z-up generator units; the renderer wants y-up centimetres. */
         Part(SptExactMesh.Part mesh) {
             positions = toEngine(mesh.positions, GENERATOR_TO_CENTIMETERS);
@@ -98,6 +107,18 @@ public final class SptRuntimeTree {
         public final String leafMaterial;
         public final String frondMaterial;
 
+        private Built(Built source) {
+            barkMaterial = source.barkMaterial;
+            leafMaterial = source.leafMaterial;
+            frondMaterial = source.frondMaterial;
+        }
+
+        Built withParts(Part b, Part l, Part f) {
+            Built out = new Built(this);
+            out.setParts(b, l, f);
+            return out;
+        }
+
         private Built(SptDefinition def) {
             barkMaterial = stem(def.barkTexture);
             String composite = stem(def.compositeTexture);
@@ -145,7 +166,12 @@ public final class SptRuntimeTree {
 
     /** Every generated mesh LOD (exact trees); a single legacy build otherwise. */
     public static Built[] buildLevels(byte[] sptBytes, long seed) throws IOException {
-        if (System.getProperty("artemis.exactTrees") != null) {
+        TreeMode mode = TreeMode.current();
+        if (mode == TreeMode.EXACTV2) {
+            Built full = build(sptBytes, seed);
+            return SptDerivedLods.build(full);
+        }
+        if (mode == TreeMode.EXACT) {
             try {
                 SptScene scene = SptScene.parse(sptBytes);
                 long resolvedSeed = seed;
@@ -171,7 +197,7 @@ public final class SptRuntimeTree {
     }
 
     public static Built build(byte[] sptBytes, long seed) throws IOException {
-        if (System.getProperty("artemis.exactTrees") != null) {
+        if (TreeMode.current() != TreeMode.LEGACY) {
             try {
                 return buildExact(sptBytes, seed);
             } catch (RuntimeException e) {

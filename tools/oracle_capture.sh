@@ -27,7 +27,7 @@ fi
 mkdir -p "$out"
 
 java \
-    -Dartemis.exactTrees=1 \
+    -Dartemis.trees=exact \
     -Dartemis.time="${ARTEMIS_ORACLE_TIME:-12}" \
     -Dartemis.dayMinutes=0 \
     -Dartemis.animTime="${ARTEMIS_ORACLE_ANIM_TIME:-0}" \

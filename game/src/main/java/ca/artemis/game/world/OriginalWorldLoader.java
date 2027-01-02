@@ -28,6 +28,7 @@ import ca.artemis.game.assets.Ximg;
 import ca.artemis.game.assets.Xlmsh;
 import ca.artemis.game.assets.Xshmat;
 import ca.artemis.game.world.speedtree.SptRuntimeTree;
+import ca.artemis.game.world.speedtree.TreeMode;
 import ca.artemis.engine.render.scene.InstanceLayout;
 
 /**
@@ -1130,8 +1131,9 @@ public class OriginalWorldLoader {
      */
     private void bakeTreeCards(G3Vfs vfs, Map<String, SptRuntimeTree.Built[]> builtByKey, Map<String, GpuMesh[]> levelsByKey,
             Map<String, Integer> meshCountByKey, AssetLocator materialLocator, AssetLocator imageLocator) {
-        if (System.getProperty("artemis.exactTrees") == null || "0".equals(System.getProperty("artemis.treeCards"))) return;
-        boolean sourceLast = !"0".equals(System.getProperty("artemis.treeCardSource", "last"));
+        if (TreeMode.current() == TreeMode.LEGACY || "0".equals(System.getProperty("artemis.treeCards"))) return;
+        boolean sourceLast = !"0".equals(System.getProperty("artemis.treeCardSource",
+            TreeMode.current() == TreeMode.EXACTV2 ? "0" : "last"));
         Map<String, ca.artemis.game.assets.XimgDecoder> texCache = new HashMap<>();
         int baked = 0;
         long t0 = System.nanoTime();
@@ -1347,7 +1349,7 @@ public class OriginalWorldLoader {
                 }
                 if (lowerName.endsWith("_leafs")) {
                     // 64: exact SpeedTree leaves (Adanos tree-local axes); 128: legacy cards (view-matrix right/up)
-                    material.graphMode |= System.getProperty("artemis.exactTrees") != null ? 64 : 128;
+                    material.graphMode |= TreeMode.current() != TreeMode.LEGACY ? 64 : 128;
                 }
                 if (graph.supported && graph.first != null) {
                     material.graphMode |= 8 | graph.shaderMode();
