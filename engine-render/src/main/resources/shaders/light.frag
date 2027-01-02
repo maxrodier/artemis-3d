@@ -14,9 +14,9 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     vec4 fogColor;
     vec4 fogParams;      // x fogStart, y fogEnd, z viewport width, w viewport height
     vec4 zones[588];
-    // sun cascades: [0..11] 3 x mat4 (columns), [12] split far distances xyz + shadows-enabled w,
-    // [13] world size of one shadow texel per cascade, [14]/[15] normalized constant/slope depth biases
-    vec4 shadow[16];
+    // sun cascades: [0..15] 4 x mat4 (columns), [16] split far distances, [17] world size of one shadow texel,
+    // [18]/[19] normalized constant/slope depth biases (all per cascade), [20] x shadows enabled, y debug tint
+    vec4 shadow[21];
     vec4 env[10];         // [4] rain,snow,wetness,snowCover [5] overcast,overcastScale,wind xy [6] indoor; [0] sky ambient rgb + baked-light scale, [1] ground ambient rgb,
                          // [2] sky panorama A, B, blend, mode (0 off, 1 panorama, 2 procedural, 3 atmosphere), [3] azimuth offsets A/B, exposures A/B
                          // [7] sun dir xyz (unclamped), daylight  [8] moon dir  [9] sun angular radius (rad), sky exposure, per-pixel sky fog flag
@@ -291,6 +291,7 @@ vec3 skyRadiance(vec3 dir) {
 layout(set = 0, binding = 5) uniform sampler2D shadowMap0;
 layout(set = 0, binding = 6) uniform sampler2D shadowMap1;
 layout(set = 0, binding = 7) uniform sampler2D shadowMap2;
+layout(set = 0, binding = 19) uniform sampler2D shadowMap3;
 #include "shadow_common.glsl"
 
 layout(input_attachment_index = 0, set = 0, binding = 1) uniform subpassInput gAlbedo;
@@ -434,5 +435,5 @@ void main() {
     vec3 ambientAfterFog = (ambientContribution + ambientReflection) * (1.0 - fogAmount);
     col = mix(col, fogCol, fogAmount);
     float ambientShare = clamp(dot(ambientAfterFog, lightLuma) / max(dot(col, lightLuma), 1e-4), 0.0, 1.0);
-    outColor = vec4(col, ambientShare);
+    outColor = vec4(col * cascadeTint(vWorldPos), ambientShare);
 }

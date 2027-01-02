@@ -82,7 +82,7 @@ public class EntityShaderProgram extends ShaderProgram {
         return new DescriptorPool.Builder()
             .addPoolSize(DescriptorType.UNIFORM_BUFFER, MAX_DESCRIPTOR_SETS * 2)
             .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER,
-                (MATERIAL_TEXTURE_CAPACITY * 4 + 9) * MAX_DESCRIPTOR_SETS)
+                (MATERIAL_TEXTURE_CAPACITY * 4 + 10) * MAX_DESCRIPTOR_SETS)
             .addPoolSize(DescriptorType.STORAGE_BUFFER, MAX_DESCRIPTOR_SETS)
             .setMaxSets(MAX_DESCRIPTOR_SETS)
             .build(device);
@@ -118,6 +118,9 @@ public class EntityShaderProgram extends ShaderProgram {
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 // binary high-detail landscape coverage mask for low-poly backdrop handoff
                 .addDescriptorSetLayoutBinding(11, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                    VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                // fourth sun cascade (the first three are bindings 7-9)
+                .addDescriptorSetLayoutBinding(12, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build(device)
         };
@@ -218,6 +221,7 @@ public class EntityShaderProgram extends ShaderProgram {
                 .addDescriptorSetLayoutBinding(16, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addDescriptorSetLayoutBinding(17, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .addDescriptorSetLayoutBinding(18, DescriptorType.UNIFORM_BUFFER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                .addDescriptorSetLayoutBinding(19, DescriptorType.COMBINED_IMAGE_SAMPLER, 1, VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build(device);
             lightPool = new DescriptorPool.Builder()
                 .addPoolSize(DescriptorType.UNIFORM_BUFFER, 8)

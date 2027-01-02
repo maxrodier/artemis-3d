@@ -38,26 +38,30 @@ void main() {
     vGrassFade = (graphMode & 32) != 0
         ? 1.0 - smoothstep(grassFadeDistance / 3.0, grassFadeDistance, distance(im[3].xyz, ubo.camPos.xyz))
         : 1.0;
+    // Leaf and tree cards face the camera in the colour pass. Here they face the light instead: a camera-facing
+    // card can turn edge-on to the sun and lose its shadow, and shadows would change as the view turns.
+    // Each card is also pushed away from the light by its radius (which leaves the silhouette unchanged), so that
+    // it does not shade the visible camera-facing card of the same leaf.
+    // The direction comes from the shadow matrix, which may lag the visible sun (artemis.shadowSunStep).
+    vec3 lightForward = normalize(vec3(pc.lightVP[0].z, pc.lightVP[1].z, pc.lightVP[2].z));
     if ((graphMode & 128) != 0) {
-        // Legacy tree cards: the shadow silhouette has to use the same camera-plane
-        // card geometry as the colour pass, not the unrotated source quad.
+        // Legacy tree cards: same card geometry as the colour pass, seen from the light.
         vec3 center = inColor.yzw;
         vec2 cardOffset = (inPos - center).xy;
         vec3 centerWorld = (im * vec4(center, 1.0)).xyz;
         float scale = (length(im[0].xyz) + length(im[1].xyz) + length(im[2].xyz)) / 3.0;
-        vec3 right = normalize(vec3(ubo.view[0].x, ubo.view[1].x, ubo.view[2].x));
-        vec3 up = normalize(vec3(ubo.view[0].y, ubo.view[1].y, ubo.view[2].y));
+        vec3 right = normalize(cross(lightForward, vec3(0.0, 0.0, 1.0)));
+        vec3 up = cross(right, lightForward);
         vec3 radial = right * cardOffset.x * scale + up * cardOffset.y * scale;
-        gl_Position = pc.lightVP * vec4(centerWorld + radial, 1.0);
+        gl_Position = pc.lightVP * vec4(centerWorld + radial + lightForward * length(cardOffset) * scale, 1.0);
     } else {
+        float cardRadius = 0.0;
         if ((graphMode & 64) != 0) {
-            // Exact SpeedTree leaves: camera forward in tree-local space, then the
-            // same shared yaw/pitch card basis as world.vert. Adanos' ShadowVS runs
-            // the ordinary world vertex path, so leaf silhouettes use this geometry too.
+            // Exact SpeedTree leaves: light direction in tree-local space, then the
+            // same yaw/pitch card basis as world.vert uses for the camera direction.
             vec3 center = inColor.yzw;
             vec3 sourceOffset = inPos - center;
-            vec3 cameraForward = -normalize(vec3(ubo.view[0].z, ubo.view[1].z, ubo.view[2].z));
-            vec3 local = normalize(inverse(mat3(im)) * cameraForward);
+            vec3 local = normalize(inverse(mat3(im)) * lightForward);
             float yaw = -atan(local.z, local.x);
             float pitch = asin(clamp(local.y, -1.0, 1.0));
             float cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch);
@@ -65,8 +69,9 @@ void main() {
             vec3 axisY = vec3(-cy * sp, cp, sy * sp);
             vec3 axisZ = vec3(sy, 0.0, cy);
             localPos = center + axisX * sourceOffset.x + axisY * sourceOffset.y + axisZ * sourceOffset.z;
+            cardRadius = length(sourceOffset) * length(im[0].xyz);
         }
-        gl_Position = pc.lightVP * (im * vec4(localPos, 1.0));
+        gl_Position = pc.lightVP * (im * vec4(localPos, 1.0) + vec4(lightForward * cardRadius, 0.0));
     }
     // Same xcmsh pre-flip round trip as the color pass; vegetation keeps authored V.
     vUV = vec2(inUV.x, (graphMode & 32) != 0 ? inUV.y : 1.0 - inUV.y);

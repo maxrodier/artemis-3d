@@ -13,7 +13,7 @@ layout(set = 0, binding = 0) uniform CameraUBO {
     // Gothic 3 eCWeatherZone_PS volumes: dungeons dim/block sun+ambient,
     // surface regions (authored) retune sun intensity, tint and fog.
     vec4 zones[588];
-    vec4 shadow[16];     // cascade matrices, splits, texel sizes, normalized constant/slope biases
+    vec4 shadow[21];     // cascade matrices, splits, texel sizes, normalized constant/slope biases
     vec4 env[10];        // [0] sky ambient rgb, [1] ground ambient rgb, [2].w sky mode, [7] sun dir, [9] sun radius, sky exposure, fog flag
 } ubo;
 
@@ -24,6 +24,7 @@ layout(set = 0, binding = 4) uniform sampler2D texDetailB[4096];
 layout(set = 0, binding = 7) uniform sampler2D shadowMap0;
 layout(set = 0, binding = 8) uniform sampler2D shadowMap1;
 layout(set = 0, binding = 9) uniform sampler2D shadowMap2;
+layout(set = 0, binding = 12) uniform sampler2D shadowMap3;
 
 // authored point lights near the camera: header.x = count, then (pos xyz, radius), (rgb, intensity) per light
 layout(std430, set = 0, binding = 10) readonly buffer LocalLights {
@@ -278,7 +279,7 @@ void main() {
         float wfog = wf * wf * 0.6 + wf * 0.4;
         if (adanosFogOn()) wfog = mix(adanosFogAmount(vWorldPos), wfog, fogW > 0.001 ? zw : 0.0);
         wcol = mix(wcol, fogCol, wfog);
-        outColor = vec4(wcol, waterAlpha);
+        outColor = vec4(wcol * cascadeTint(vWorldPos), waterAlpha);
         return;
     }
 
@@ -310,5 +311,5 @@ void main() {
 
     // alpha-blend materials (spiderwebs, hair, flags...) output coverage alpha;
     // opaque materials write 1.0 which makes blending a no-op for them
-    outColor = vec4(col, fallAlpha >= 0.0 ? fallAlpha : (pc.uAlphaMode > 0.5 ? texel.a : 1.0));
+    outColor = vec4(col * cascadeTint(vWorldPos), fallAlpha >= 0.0 ? fallAlpha : (pc.uAlphaMode > 0.5 ? texel.a : 1.0));
 }

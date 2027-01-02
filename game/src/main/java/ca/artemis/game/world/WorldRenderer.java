@@ -64,11 +64,13 @@ public class WorldRenderer {
     private long[] instanceAllocations;
 
     // shadow caster streams: [frame][cascade]; lod0 grows up from 0, lod1 grows down from shadowStreamCapacityInstances
-    public static final int SHADOW_CASCADES = 3;
+    public static final int SHADOW_CASCADES = 4;
+    /** The two nearest cascades use the same caster detail; each farther one steps down. */
+    private static int shadowLodTier(int cascade) { return Math.max(0, cascade - 1); }
     private static final int[] CONFIGURED_SHADOW_CAPS = parseShadowCaps();
 
     private static int[] parseShadowCaps() {
-        String configured = System.getProperty("artemis.shadowInstanceStreamCapacity", "65536,131072,262144");
+        String configured = System.getProperty("artemis.shadowInstanceStreamCapacity", "65536,65536,131072,262144");
         String[] parts = configured.split(",");
         int[] caps = new int[SHADOW_CASCADES];
         try {
@@ -488,12 +490,12 @@ public class WorldRenderer {
 
     private static GpuMesh shadowAlt(MeshSet ms, int cascade) {
         if (ms.treeLevels != null) {
-            return TREE_LOD_FORCE >= 0 ? null : ms.treeLevels[Math.min(Math.max(1, cascade), ms.treeMeshCount - 1)];
+            return TREE_LOD_FORCE >= 0 ? null : ms.treeLevels[Math.min(Math.max(1, shadowLodTier(cascade)), ms.treeMeshCount - 1)];
         }
         if (ms.meshLevels != null) {
-            return ms.meshLevels[Math.min(Math.max(1, cascade), ms.meshLevels.length - 1)];
+            return ms.meshLevels[Math.min(Math.max(1, shadowLodTier(cascade)), ms.meshLevels.length - 1)];
         }
-        return cascade >= 2 && ms.shadowProxy != null ? ms.shadowProxy : ms.lod1;
+        return shadowLodTier(cascade) >= 2 && ms.shadowProxy != null ? ms.shadowProxy : ms.lod1;
     }
 
     private long classifyNanos;
@@ -630,7 +632,7 @@ public class WorldRenderer {
      * Collect shadow casters for one cascade: instances whose bounding sphere intersects the
      * cascade's orthographic box. lv = light view matrix (column-major), the box covers
      * |x|,|y| <= half and light-space distance d = -z in [dNear, dFar]. Small instances (< minRadius)
-     * are skipped; cascades >= 1 use LOD1 where available. Impostors never cast shadows.
+     * are skipped; cascades >= 2 use LOD1 where available. Impostors never cast shadows.
      */
     public void classifyShadow(int frame, int cascade, float[] lv, float half, float dNear, float dFar, float minRadius,
                                float camX, float camY, float camZ) {
@@ -674,7 +676,7 @@ public class WorldRenderer {
                     boolean useLod1 = false;
                     if (hasLod1) {
                         float dx = px - camX, dy = py - camY, dz = pz - camZ;
-                        useLod1 = cascade >= 1 || r * r < LOD_SCREEN_RATIO * LOD_SCREEN_RATIO * (dx*dx + dy*dy + dz*dz);
+                        useLod1 = shadowLodTier(cascade) >= 1 || r * r < LOD_SCREEN_RATIO * LOD_SCREEN_RATIO * (dx*dx + dy*dy + dz*dz);
                     }
                     if (useLod1) {
                         back -= InstanceLayout.GPU_INSTANCE_FLOATS;
@@ -719,8 +721,7 @@ public class WorldRenderer {
         VK11.vkCmdBindPipeline(cb, VK11.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.getHandle());
         VK11.vkCmdSetDepthBias(cb, 1.25f, 0.0f, 1.75f);
         long boundSet = -1;
-        float lastAlphaRef = Float.NaN;
-        int lastGraphMode = Integer.MIN_VALUE;
+        int lastMaterial = -1;
         long sDraws = 0, sTris = 0, sInst = 0;
         for (int mi = 0; mi < meshSets.size(); mi++) {
             MeshSet ms = meshSets.get(mi);
@@ -745,15 +746,14 @@ public class WorldRenderer {
                         boundSet = setHandle;
                     }
                     Material material = mats.materials.get(mat);
-                    float alphaRef = material.maskRef;
-                    if (alphaRef != lastAlphaRef || material.graphMode != lastGraphMode) {
-                        pc.put(16, alphaRef);
+                    // the constants include the texture index, so they change with the material, not only with its cutoff
+                    if (mat != lastMaterial) {
+                        pc.put(16, material.maskRef);
                         pc.put(17, material.graphMode);
                         pc.put(18, mat);
                         pc.put(19, VEGETATION_FADE_DISTANCE);
                         VK11.vkCmdPushConstants(cb, layout, VK11.VK_SHADER_STAGE_VERTEX_BIT | VK11.VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
-                        lastAlphaRef = alphaRef;
-                        lastGraphMode = material.graphMode;
+                        lastMaterial = mat;
                     }
                     VK11.vkCmdDrawIndexed(cb, g.rangeCount[r], span.count, g.rangeFirst[r], 0, 0);
                     sDraws++;

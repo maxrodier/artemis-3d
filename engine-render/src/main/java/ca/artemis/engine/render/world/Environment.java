@@ -10,7 +10,7 @@ import ca.artemis.engine.core.Keyboard;
  * north is +Y; the sun rises in the east (+X), passes south (-Y) and sets in the west (-X).
  *
  * Keys: T pause/resume the clock, Y / U scrub time backward / forward (2 hours per second held).
- * Properties: -Dartemis.time=15.5 (start hour), -Dartemis.dayMinutes=12 (real minutes per day,
+ * Properties: -Dartemis.time=15.5 (start hour), -Dartemis.dayMinutes=60 (real minutes per day,
  * 0 = clock stopped), -Dartemis.autoExposure=true, -Dartemis.exposure=4.2,
  * -Dartemis.nightExposure=18, -Dartemis.nightFloorScale=0.1. With metering enabled the post
  * chain treats these exposure values as calibration/bounds and adapts to measured scene luminance.
@@ -145,7 +145,7 @@ public class Environment {
     private static final float NIGHT_FLOOR_SCALE = Float.parseFloat(System.getProperty("artemis.nightFloorScale", "0.1"));
 
     public Environment() {
-        float dayMinutes = Float.parseFloat(System.getProperty("artemis.dayMinutes", "12"));
+        float dayMinutes = Float.parseFloat(System.getProperty("artemis.dayMinutes", "60"));
         hoursPerSecond = dayMinutes <= 0 ? 0f : 24f / (dayMinutes * 60f);
         running = hoursPerSecond > 0;
         recompute();

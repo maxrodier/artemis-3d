@@ -135,6 +135,12 @@ The scripted shot harness reads `<java.io.tmpdir>/artemis_shots.txt` unless redi
 
 RenderDoc frame triggering is optional. Use `-Dartemis.renderdoc=<frame>` and either make `librenderdoc` resolvable through the platform/Java library path or provide an exact library with `-Dartemis.renderdoc.library=/path/to/librenderdoc.so` / `ARTEMIS_RENDERDOC_LIBRARY`.
 
+A full day lasts 60 real minutes by default; change it with `-Dartemis.dayMinutes=<minutes>` (`0` stops the clock).
+
+`-Dartemis.shadowSunStep=<degrees>` holds the shadows still until the sun has moved by that angle (default `0`: continuous).
+
+`-Dartemis.shadowDebugCascades=true` tints surfaces red, green, blue and yellow by sun-shadow cascade.
+
 ## Oracle comparison tooling
 
 `tools/oracle_capture.sh` captures an Adanos `g3-camera-route-v1` file with matching frozen-time/origin/FOV defaults:

@@ -16,6 +16,7 @@ import ca.artemis.vulkan.api.memory.MemoryIntent;
 import ca.artemis.vulkan.api.memory.VulkanFramebuffer;
 import ca.artemis.vulkan.api.memory.VulkanImage;
 import ca.artemis.vulkan.api.memory.VulkanImageView;
+import ca.artemis.vulkan.api.memory.VulkanSampler;
 import ca.artemis.vulkan.api.pipeline.ColorBlendState;
 import ca.artemis.vulkan.api.pipeline.DepthStencilState;
 import ca.artemis.vulkan.api.pipeline.GraphicsPipeline;
@@ -35,7 +36,7 @@ import ca.artemis.engine.render.scene.InstanceLayout;
  */
 public class ShadowMap implements AutoCloseable {
 
-    public static final int CASCADES = 3;
+    public static final int CASCADES = 4;
     public static final int SIZE = Integer.getInteger("artemis.shadowSize", 2048);
     public static final int DEPTH_FORMAT = VK11.VK_FORMAT_D32_SFLOAT;
     /** push constants: mat4 lightVP, alpha reference, graph mode/material index, vegetation fade distance */
@@ -46,6 +47,7 @@ public class ShadowMap implements AutoCloseable {
     private final VulkanImageView[] views = new VulkanImageView[CASCADES];
     private final VulkanFramebuffer[] framebuffers = new VulkanFramebuffer[CASCADES];
     private final GraphicsPipeline pipeline;
+    private final VulkanSampler sampler;
     private final java.util.List<ShaderModule> shaderModules = new java.util.ArrayList<>();
 
     public ShadowMap(VulkanDevice device, VulkanMemoryAllocator allocator, DescriptorSetLayout materialLayout) {
@@ -85,6 +87,13 @@ public class ShadowMap implements AutoCloseable {
                 .build(device);
         }
 
+        sampler = new VulkanSampler.Builder()
+            .setMagFilter(VK11.VK_FILTER_NEAREST).setMinFilter(VK11.VK_FILTER_NEAREST)
+            .setMipmapMode(VK11.VK_SAMPLER_MIPMAP_MODE_NEAREST).setMaxLod(0.0f)
+            .setAddressModeU(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+            .setAddressModeV(VK11.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+            .build(device);
+
         pipeline = new GraphicsPipeline.Builder()
             .addShaderModule(ownShaderModule(device, "shaders/shadow.vert", ShaderStageKind.VERTEX_SHADER))
             .addShaderModule(ownShaderModule(device, "shaders/shadow.frag", ShaderStageKind.FRAGMENT_SHADER))
@@ -121,6 +130,8 @@ public class ShadowMap implements AutoCloseable {
 
     public VulkanImageView getDepthView(int cascade) { return views[cascade]; }
 
+    public VulkanSampler getSampler() { return sampler; }
+
     public void beginPass(MemoryStack stack, VkCommandBuffer cb, int cascade) {
         VkClearValue.Buffer clear = VkClearValue.calloc(1, stack);
         clear.get(0).depthStencil().depth(1.0f);
@@ -152,6 +163,7 @@ public class ShadowMap implements AutoCloseable {
             views[c].close();
             images[c].close();
         }
+        sampler.close();
         renderPass.close();
     }
 }

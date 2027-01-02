@@ -43,6 +43,7 @@ public class MainScene extends Scene {
 
     @Override
     public void update(MemoryStack stack, float delta) {
+        entityRenderData.setFrameSeconds(delta);
         entityRenderData.update(stack);
         postRenderData.update(stack);
         swapchainRenderData.update(stack);
