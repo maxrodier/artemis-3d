@@ -107,6 +107,12 @@ void main() {
             texel = colorA;
         }
     }
+    if ((graphMode & 4096) != 0) {
+        // tree foliage: mip averaging pulls alpha under the cutoff, so compensate per mip level.
+        // Impostor cards sample one of 8 atlas columns, hence the U scale.
+        vec2 uv = impostor ? vec2(vUV.x / 8.0, vUV.y) : vUV * pc.uUvScales.x;
+        texel.a *= 1.0 + max(textureQueryLod(tex[materialIndex], uv).x, 0.0) * 0.25;
+    }
     if ((graphMode & 32) != 0) texel.rgb *= vInstanceTint;
     if ((graphMode & 32) != 0) {
         // Adanos dissolves grass with the same 4x4 ordered clip used for LOD

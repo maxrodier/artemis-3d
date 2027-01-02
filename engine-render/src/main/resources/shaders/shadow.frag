@@ -25,5 +25,9 @@ void main() {
         float threshold = (float(bayer[bp.y * 4 + bp.x]) + 0.5) / 16.0;
         if (threshold >= vGrassFade) discard;
     }
-    if (pc.alphaRef > 0.0 && texture(tex[materialIndex], vUV).a < pc.alphaRef) discard;
+    if (pc.alphaRef > 0.0) {
+        float alpha = texture(tex[materialIndex], vUV).a;
+        if ((graphMode & 4096) != 0) alpha *= 1.0 + max(textureQueryLod(tex[materialIndex], vUV).x, 0.0) * 0.25;
+        if (alpha < pc.alphaRef) discard;
+    }
 }

@@ -1124,6 +1124,13 @@ public class OriginalWorldLoader {
         }
     }
 
+    /** Shader bit: raise alpha with the sampled mip so alpha-tested foliage does not thin out with distance. */
+    private static final int COVERAGE_BIT = 4096;
+
+    private static boolean keepFoliageCoverage() {
+        return TreeMode.current() == TreeMode.EXACTV2 && !"0".equals(System.getProperty("artemis.foliageCoverage"));
+    }
+
     /**
      * Adanos-style tree impostor: bake an 8-view cylindrical atlas from the chosen source mesh
      * level and append a 4-vertex card mesh as the last entry of the tree's level array.
@@ -1184,6 +1191,7 @@ public class OriginalWorldLoader {
                     Material mat = textures.uploadTextureData(cardName, ca.artemis.game.world.speedtree.TreeImpostorBaker.ATLAS_W,
                         ca.artemis.game.world.speedtree.TreeImpostorBaker.ATLAS_H, rgba, VK11.VK_FORMAT_R8G8B8A8_SRGB, 4);
                     mat.maskRef = 0.5f;
+                    if (keepFoliageCoverage()) mat.graphMode |= COVERAGE_BIT;
                     mats.materialIndex.put(cardName.toLowerCase(Locale.ROOT), mats.materials.size());
                     mats.add(mat);
                     GpuMesh[] old = levelsByKey.get(entry.getKey());
@@ -1350,6 +1358,9 @@ public class OriginalWorldLoader {
                 if (lowerName.endsWith("_leafs")) {
                     // 64: exact SpeedTree leaves (Adanos tree-local axes); 128: legacy cards (view-matrix right/up)
                     material.graphMode |= TreeMode.current() != TreeMode.LEGACY ? 64 : 128;
+                }
+                if (keepFoliageCoverage() && (lowerName.endsWith("_leafs") || lowerName.endsWith("_fronds"))) {
+                    material.graphMode |= COVERAGE_BIT;
                 }
                 if (graph.supported && graph.first != null) {
                     material.graphMode |= 8 | graph.shaderMode();
