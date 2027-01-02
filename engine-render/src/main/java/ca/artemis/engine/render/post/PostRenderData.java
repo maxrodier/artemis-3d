@@ -163,6 +163,7 @@ public class PostRenderData extends RenderData {
     public void update(MemoryStack stack) {
         postRenderer.getinFlightFences().get(getFrameIndex()).waitIndefinitely(stack);
         postRenderer.completeFramebufferCapture(getFrameIndex());
+        postRenderer.updateExposureMeter(getFrameIndex(), entityRenderer.getRenderData().getEnvironment());
         postRenderer.getinFlightFences().get(getFrameIndex()).reset(stack);
         refreshTargets(context);
     }

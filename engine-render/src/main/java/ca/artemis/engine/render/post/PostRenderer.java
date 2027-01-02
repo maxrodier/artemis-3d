@@ -53,8 +53,8 @@ import ca.artemis.engine.render.debug.HdrImageWriter;
  */
 public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, PostShaderProgram> {
 
-    // artemis.exposure is the daylight/base exposure; Environment adapts it toward
-    // artemis.nightExposure as the sun and sky light fade.
+    // artemis.exposure is the daylight/base exposure. Environment supplies the time-of-day
+    // reference baseline; the meter applies bounded scene-brightness correction around it.
     private static final float BLOOM_STRENGTH = floatProperty("artemis.bloomStrength", 0.30f);
     private static final float BLOOM_THRESHOLD = floatProperty("artemis.bloomThreshold", 1.0f);
     private static final float BLOOM_RADIUS = floatProperty("artemis.bloomRadius", 1.0f);
@@ -67,6 +67,20 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private static final float DIRECT_AO_SHARE = floatProperty("artemis.directAoShare", 0.15f);
     private static final float DIRECT_GI_SHARE = floatProperty("artemis.directGiShare", 0.45f);
     private static final float GI_DEBUG = floatProperty("artemis.giDebug", 0.0f);
+    private static final boolean AUTO_EXPOSURE = Boolean.parseBoolean(System.getProperty("artemis.autoExposure", "true"));
+    private static final boolean METERED_EXPOSURE = AUTO_EXPOSURE && Boolean.parseBoolean(System.getProperty("artemis.meteredExposure", "true"));
+    private static final int EXPOSURE_METER_WIDTH = 128;
+    private static final int EXPOSURE_METER_HEIGHT = 72;
+    private static final int EXPOSURE_METER_INTERVAL = 2;
+    private static final float EXPOSURE_REFERENCE_DAY_LOG = floatProperty("artemis.exposureReferenceDayLog", -5.088f);
+    private static final float EXPOSURE_REFERENCE_NIGHT_LOG = floatProperty("artemis.exposureReferenceNightLog", -10.130f);
+    private static final float EXPOSURE_BRIGHTEN_STOPS = floatProperty("artemis.exposureBrightenStops", 4.0f);
+    private static final float EXPOSURE_DARKEN_STOPS = floatProperty("artemis.exposureDarkenStops", 4.0f);
+    private static final float EXPOSURE_MIN = floatProperty("artemis.minExposure", 1.0f);
+    private static final float EXPOSURE_MAX = floatProperty("artemis.maxExposure", 64.0f);
+    private static final float EXPOSURE_BRIGHTEN_RETENTION = floatProperty("artemis.exposureBrightenRetention", 0.90f);
+    private static final float EXPOSURE_DARKEN_RETENTION = floatProperty("artemis.exposureDarkenRetention", 0.75f);
+    private static final boolean EXPOSURE_DEBUG = Boolean.getBoolean("artemis.exposureDebug");
 
     private final Renderer<? extends RenderData, ? extends FramebufferObject, ? extends ShaderProgram> renderSource;
     private final List<CommandPool> commandPools = new ArrayList<>();
@@ -80,6 +94,17 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private FramebufferObject sceneGI;
     private final VulkanBuffer[] captureReadbackBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
     private final FramebufferCapture[] framebufferCaptures = new FramebufferCapture[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+    private final VulkanBuffer[] exposureReadbackBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+    private final boolean[] exposureMeterPending = new boolean[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+    private final int[] exposureMeterWidths = new int[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+    private final int[] exposureMeterHeights = new int[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
+    private final ExposureMeter exposureMeter = METERED_EXPOSURE
+        ? new ExposureMeter(EXPOSURE_MIN, EXPOSURE_MAX, EXPOSURE_BRIGHTEN_STOPS, EXPOSURE_DARKEN_STOPS,
+            EXPOSURE_BRIGHTEN_RETENTION, EXPOSURE_DARKEN_RETENTION)
+        : null;
+    private long exposureRecordSequence;
+    private long exposureMeterUpdates;
+    private float lastMeasuredMeanLog = Float.NaN;
 
     public PostRenderer(VulkanContext context,
             Renderer<? extends RenderData, ? extends FramebufferObject, ? extends ShaderProgram> renderSource) {
@@ -89,6 +114,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         createCommandBuffers(context.getDevice());
         createBloomTargets(context.getDevice(), context.getMemoryAllocator());
         createGiTargets(context.getDevice(), context.getMemoryAllocator());
+        createExposureReadbackBuffers(context.getMemoryAllocator());
     }
 
     private static float floatProperty(String name, float fallback) {
@@ -101,6 +127,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         VulkanMemoryAllocator allocator = context.getMemoryAllocator();
         completeAllFramebufferCaptures();
         destroyCaptureReadbackBuffers();
+        destroyExposureReadbackBuffers();
         destroyBloomTargets(device, allocator);
         destroyGiTargets(device, allocator);
         for (PrimaryCommandBuffer buffer : commandBuffers) buffer.close();
@@ -111,6 +138,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     @Override
     public void regenerate() {
         completeAllFramebufferCaptures();
+        java.util.Arrays.fill(exposureMeterPending, false);
         destroyCaptureReadbackBuffers();
         destroyBloomTargets(context.getDevice(), context.getMemoryAllocator());
         destroyGiTargets(context.getDevice(), context.getMemoryAllocator());
@@ -233,6 +261,28 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             if(captureReadbackBuffers[i] != null) {
                 captureReadbackBuffers[i].close();
                 captureReadbackBuffers[i] = null;
+            }
+        }
+    }
+
+    private void createExposureReadbackBuffers(VulkanMemoryAllocator allocator) {
+        if(!METERED_EXPOSURE) return;
+        long bytes = (long)EXPOSURE_METER_WIDTH * EXPOSURE_METER_HEIGHT * 8;
+        for(int i = 0; i < exposureReadbackBuffers.length; i++) {
+            exposureReadbackBuffers[i] = new VulkanBuffer.Builder()
+                .setLength(1)
+                .setSize(bytes)
+                .setBufferUsage(VK11.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                .setMemoryIntent(MemoryIntent.HOST_READBACK)
+                .build(allocator);
+        }
+    }
+
+    private void destroyExposureReadbackBuffers() {
+        for(int i = 0; i < exposureReadbackBuffers.length; i++) {
+            if(exposureReadbackBuffers[i] != null) {
+                exposureReadbackBuffers[i].close();
+                exposureReadbackBuffers[i] = null;
             }
         }
     }
@@ -465,6 +515,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         barrier(commandBuffer.getCommandBuffer(), stack,
             VK11.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
+        recordExposureMeter(commandBuffer, stack, frameIndex);
 
         VulkanFramebuffer bloomFramebufferA = bloomA.getFramebuffer(frameIndex);
         VulkanFramebuffer bloomFramebufferB = bloomB.getFramebuffer(frameIndex);
@@ -554,6 +605,67 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         }
         VkDebug.endLabel(commandBuffer.getCommandBuffer());
         commandBuffer.endRecording();
+    }
+
+    private void recordExposureMeter(PrimaryCommandBuffer commandBuffer, MemoryStack stack, int frameIndex) {
+        if(!METERED_EXPOSURE || exposureReadbackBuffers[frameIndex] == null) return;
+        if((exposureRecordSequence++ % EXPOSURE_METER_INTERVAL) != 0) return;
+        VulkanImage image = sceneGI.getImage(frameIndex);
+        int sourceWidth = sceneGI.getFramebuffer(frameIndex).getWidth();
+        int sourceHeight = sceneGI.getFramebuffer(frameIndex).getHeight();
+        int width = Math.min(EXPOSURE_METER_WIDTH, sourceWidth);
+        int height = Math.min(EXPOSURE_METER_HEIGHT, sourceHeight);
+        if(width < 8 || height < 8) return;
+        int x = Math.max(0, (sourceWidth - width) / 2);
+        int y = Math.max(0, (sourceHeight - height) / 2);
+
+        CommandBufferUtils.recordTransitionImageLayout(commandBuffer, stack, image, VK11.VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK11.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 1);
+        VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack)
+            .bufferOffset(0)
+            .bufferRowLength(0)
+            .bufferImageHeight(0)
+            .imageOffset(offset -> offset.set(x, y, 0))
+            .imageExtent(extent -> extent.set(width, height, 1));
+        region.imageSubresource().aspectMask(VK11.VK_IMAGE_ASPECT_COLOR_BIT);
+        region.imageSubresource().mipLevel(0);
+        region.imageSubresource().baseArrayLayer(0);
+        region.imageSubresource().layerCount(1);
+        VK11.vkCmdCopyImageToBuffer(commandBuffer.getCommandBuffer(), image.getHandle(),
+            VK11.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, exposureReadbackBuffers[frameIndex].getHandle(), region);
+        CommandBufferUtils.recordTransitionImageLayout(commandBuffer, stack, image, VK11.VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK11.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1);
+        exposureMeterPending[frameIndex] = true;
+        exposureMeterWidths[frameIndex] = width;
+        exposureMeterHeights[frameIndex] = height;
+    }
+
+    /** Reads the completed centre crop for this frame slot and adapts the environment exposure from measured scene luminance. */
+    public void updateExposureMeter(int frameIndex, ca.artemis.engine.render.world.Environment environment) {
+        if(!exposureMeterPending[frameIndex] || exposureMeter == null) return;
+        exposureMeterPending[frameIndex] = false;
+        VulkanBuffer readback = exposureReadbackBuffers[frameIndex];
+        int width = exposureMeterWidths[frameIndex];
+        int height = exposureMeterHeights[frameIndex];
+        long bytes = (long)width * height * 8;
+        readback.invalidate(0, bytes);
+        ByteBuffer mapped = readback.map();
+        try {
+            lastMeasuredMeanLog = ExposureMeter.analyseR16G16B16A16(mapped, width, height);
+        } finally {
+            readback.unmap();
+        }
+        if(!Float.isFinite(exposureMeter.getCurrentExposure())) exposureMeter.reset(environment.exposureBaseline);
+        float referenceMeanLog = EXPOSURE_REFERENCE_DAY_LOG
+            + (EXPOSURE_REFERENCE_NIGHT_LOG - EXPOSURE_REFERENCE_DAY_LOG) * environment.exposureNightWeight;
+        environment.exposure = exposureMeter.update(lastMeasuredMeanLog, environment.exposureBaseline, referenceMeanLog);
+        if(EXPOSURE_DEBUG && ++exposureMeterUpdates % 30 == 0) {
+            System.out.printf("[exposure] meanLog %.3f exposure %.3f%n", lastMeasuredMeanLog, environment.exposure);
+        }
+    }
+
+    public float getLastMeasuredMeanLog() {
+        return lastMeasuredMeanLog;
     }
 
     private void drawFullscreen(MemoryStack stack, PrimaryCommandBuffer commandBuffer, GraphicsPipeline pipeline,

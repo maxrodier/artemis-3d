@@ -31,7 +31,7 @@ public final class HdrImageWriter {
         ImageIO.write(image, "png", output.toFile());
     }
 
-    private static float halfToFloat(short h) {
+    public static float halfToFloat(short h) {
         int bits = h & 0xffff;
         int sign = (bits & 0x8000) != 0 ? -1 : 1;
         int exponent = (bits >> 10) & 0x1f;

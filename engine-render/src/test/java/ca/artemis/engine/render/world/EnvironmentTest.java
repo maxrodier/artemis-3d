@@ -46,9 +46,35 @@ class EnvironmentTest {
         Environment evening = environmentAt(19.0f);
         Environment midnight = environmentAt(0.0f);
 
+        assertEquals(4.2f, noon.exposureBaseline, 0.05f);
         assertEquals(4.2f, noon.exposure, 0.05f);
-        assertEquals(4.2f, evening.exposure, 0.05f);
-        assertTrue(midnight.exposure > 3.5f * noon.exposure);
+        assertEquals(4.2f, evening.exposureBaseline, 0.05f);
+        assertTrue(midnight.exposureBaseline > 3.5f * noon.exposureBaseline);
+    }
+
+    @Test
+    void shadowedDirectionUsesUnclampedSunOrMoonWithoutAzimuthSweep() {
+        Environment lowSun = environmentAt(21.9f);
+        for (int i = 0; i < 3; i++) assertEquals(lowSun.sunDirTrue[i], lowSun.lightDir[i], 1e-5f);
+        assertTrue(lowSun.lightDir[2] > 0.0f);
+        assertTrue(lowSun.lightDir[2] < 0.08f);
+
+        Environment night = environmentAt(0.0f);
+        for (int i = 0; i < 3; i++) assertEquals(night.moonDir[i], night.lightDir[i], 1e-5f);
+
+        Environment noon = environmentAt(12.0f);
+        for (int i = 0; i < 3; i++) assertEquals(noon.sunDirTrue[i], noon.lightDir[i], 1e-5f);
+    }
+
+    @Test
+    void directLightIsContinuousAcrossSunset() {
+        Environment before = environmentAt(21.999f);
+        Environment after = environmentAt(22.001f);
+
+        assertTrue(before.lightColor[0] < 0.01f);
+        assertTrue(after.lightColor[0] < 0.01f);
+        assertTrue(environmentAt(12.0f).lightColor[0] > 1.5f);
+        assertTrue(environmentAt(0.0f).lightColor[2] > 0.15f);
     }
 
     @Test

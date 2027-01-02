@@ -12,7 +12,8 @@ import ca.artemis.engine.core.Keyboard;
  * Keys: T pause/resume the clock, Y / U scrub time backward / forward (2 hours per second held).
  * Properties: -Dartemis.time=15.5 (start hour), -Dartemis.dayMinutes=12 (real minutes per day,
  * 0 = clock stopped), -Dartemis.autoExposure=true, -Dartemis.exposure=4.2,
- * -Dartemis.nightExposure=18, -Dartemis.nightFloorScale=0.1.
+ * -Dartemis.nightExposure=18, -Dartemis.nightFloorScale=0.1. With metering enabled the post
+ * chain treats these exposure values as calibration/bounds and adapts to measured scene luminance.
  */
 public class Environment {
 
@@ -24,7 +25,7 @@ public class Environment {
 
     // outputs
     public final float[] lightDir = new float[3];   // unit vector TOWARD the dominant light, Z-up
-    public final float[] sunDirTrue = new float[3]; // the real sun direction (sunDir below is clamped to z >= 0.08 whenever the sun is the light)
+    public final float[] sunDirTrue = new float[3]; // the real sun direction
     public final float[] sunDir = new float[3];     // unclamped direction toward the sun
     public final float[] moonDir = new float[3];    // unclamped direction toward the moon
     public final float[] lightColor = new float[3]; // linear radiance scale (0 when both lights are down)
@@ -32,8 +33,12 @@ public class Environment {
     public final float[] groundAmbient = new float[3];
     public final float[] fogColor = new float[3];   // also used as the sky clear colour
     public float sunElevationDeg;
-    /** Scene-linear post exposure for the current light level. */
+    /** Scene-linear post exposure actually consumed by the post composite. */
     public float exposure;
+    /** Time-of-day exposure baseline before scene-meter correction. */
+    public float exposureBaseline;
+    /** 0 in daylight .. 1 in the solar-night exposure state used by the meter's reference luminance model. */
+    public float exposureNightWeight;
     /** Twilight/night ambient floor in render linear-light units. */
     public final float[] nightFloorUp = new float[3];
 
@@ -116,6 +121,10 @@ public class Environment {
         return 0f;
     }
 
+    public float getBaseExposure() {
+        return DAY_EXPOSURE;
+    }
+
     public void setSky(float[] lightAz, float[][] horizon, float[] exposure) {
         this.skyLightAz = lightAz;
         this.skyHorizon = horizon;
@@ -130,6 +139,7 @@ public class Environment {
     private static final float MOON_SCALE = Float.parseFloat(System.getProperty("artemis.moonScale", "1.0"));
     private static final float NIGHT_BAKED_LIGHT = Float.parseFloat(System.getProperty("artemis.bakedNight", "0.12"));
     private static final boolean AUTO_EXPOSURE = Boolean.parseBoolean(System.getProperty("artemis.autoExposure", "true"));
+    private static final boolean METERED_EXPOSURE = AUTO_EXPOSURE && Boolean.parseBoolean(System.getProperty("artemis.meteredExposure", "true"));
     private static final float DAY_EXPOSURE = Float.parseFloat(System.getProperty("artemis.exposure", "4.2"));
     private static final float NIGHT_EXPOSURE = Float.parseFloat(System.getProperty("artemis.nightExposure", "18.0"));
     private static final float NIGHT_FLOOR_SCALE = Float.parseFloat(System.getProperty("artemis.nightFloorScale", "0.1"));
@@ -200,30 +210,17 @@ public class Environment {
         float me = (float) Math.toRadians(MOON_ELEVATION_DEG), mce = (float) Math.cos(me);
         float[] moon = {(float) Math.cos(az + Math.PI) * mce, (float) Math.sin(az + Math.PI) * mce, (float) Math.sin(me)};
         System.arraycopy(sun, 0, sunDirTrue, 0, 3);
-        // The renderer has one shadowed directional light. Rotate its azimuth continuously
-        // through the 180-degree sun/moon transition instead of hard-switching between opposite
-        // azimuths at dawn/dusk. At the endpoints this exactly equals the sun or moon direction.
-        float shadowAz = az + (float) Math.PI * (1f - dayAmount);
-        float shadowEl = el * dayAmount + me * (1f - dayAmount);
-        float sce = (float) Math.cos(shadowEl);
-        float[] ld = {(float) Math.cos(shadowAz) * sce, (float) Math.sin(shadowAz) * sce, (float) Math.sin(shadowEl)};
-        float l = (float) Math.sqrt(ld[0]*ld[0] + ld[1]*ld[1] + ld[2]*ld[2]);
-        for (int i = 0; i < 3; i++) ld[i] /= l;
-        // keep the light off the horizon so shadow projection stays well-conditioned
-        if (ld[2] < 0.08f) {
-            ld[2] = 0.08f;
-            l = (float) Math.sqrt(ld[0]*ld[0] + ld[1]*ld[1] + ld[2]*ld[2]);
-            for (int i = 0; i < 3; i++) ld[i] /= l;
-        }
         System.arraycopy(sun, 0, sunDir, 0, 3);
         System.arraycopy(moon, 0, moonDir, 0, 3);
-        System.arraycopy(ld, 0, lightDir, 0, 3);
+        boolean sunUp = sun[2] > 0f;
+        System.arraycopy(sunUp ? sun : moon, 0, lightDir, 0, 3);
 
         float[] warm = {2.30f, 1.30f, 0.62f}, noon = {2.15f, 1.98f, 1.75f};
         float[] sunCol = new float[3];
         mix(sunCol, warm, noon, smooth(0f, 40f, elDeg));
         float[] moonCol = {0.085f * MOON_SCALE, 0.115f * MOON_SCALE, 0.21f * MOON_SCALE};
-        for (int i = 0; i < 3; i++) lightColor[i] = sunCol[i] * dayAmount + moonCol[i] * (1f - dayAmount);
+        float directAmount = sunUp ? smooth(0f, 8f, elDeg) : 1f - smooth(-6f, 0f, elDeg);
+        for (int i = 0; i < 3; i++) lightColor[i] = (sunUp ? sunCol[i] : moonCol[i]) * directAmount;
 
         daylight = 0.03f + 0.97f * twilight;
         float oracleAmbientDay = oracleAmbientDayFactor(hour);
@@ -232,9 +229,13 @@ public class Environment {
                 + (ORACLE_DAY_AMBIENT_UP[i] - ORACLE_NIGHT_AMBIENT_UP[i]) * oracleAmbientDay;
             nightFloorUp[i] = LEGACY_NIGHT_FLOOR_UP[i] + oracleAmbient * NIGHT_FLOOR_SCALE;
         }
-        exposure = AUTO_EXPOSURE
-            ? DAY_EXPOSURE + (NIGHT_EXPOSURE - DAY_EXPOSURE) * (1f - twilight)
+        exposureNightWeight = 1f - twilight;
+        exposureBaseline = AUTO_EXPOSURE
+            ? DAY_EXPOSURE + (NIGHT_EXPOSURE - DAY_EXPOSURE) * exposureNightWeight
             : DAY_EXPOSURE;
+        // When metering is active the post chain owns subsequent temporal adaptation; keep
+        // the effective exposure continuous instead of resetting it to the time baseline every frame.
+        if(!METERED_EXPOSURE || exposure == 0f) exposure = exposureBaseline;
         float oc = overcast;
         for (int i = 0; i < 3; i++) lightColor[i] *= 1f - 0.9f * oc;
 
