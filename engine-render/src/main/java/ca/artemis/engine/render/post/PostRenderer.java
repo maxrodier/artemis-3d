@@ -55,7 +55,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
 
     // artemis.exposure is the daylight/base exposure. Environment supplies the time-of-day
     // reference baseline; the meter applies bounded scene-brightness correction around it.
-    private static final float BLOOM_STRENGTH = floatProperty("artemis.bloomStrength", 0.30f);
+    private static final float BLOOM_STRENGTH = floatProperty("artemis.bloomStrength", 0.0f);
     private static final float BLOOM_THRESHOLD = floatProperty("artemis.bloomThreshold", 1.0f);
     private static final float BLOOM_RADIUS = floatProperty("artemis.bloomRadius", 1.0f);
     private static final float SATURATION = floatProperty("artemis.saturation", 1.05f);
