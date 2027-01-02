@@ -63,14 +63,16 @@ public class EntityRenderData extends RenderData {
     private static final float SKY_EXPOSURE = Float.parseFloat(System.getProperty("artemis.skyExposure", String.valueOf(3.8f / (float) Math.PI)));
     private static final boolean SKY_FOG_DIR = !"avg".equals(System.getProperty("artemis.skyFog", "dir"));
     // Adanos exponential height fog (atmosphere sky only; -Dartemis.fog=linear keeps the legacy linear fog).
-    // Density 0.00027/m is the sunny baseline captured from Adanos (environment-frames.tsv); scale height and
-    // reference height are not recoverable from the shaders (CPU-side constants) and are tunable guesses.
+    // Density 0.00027/m is the sunny baseline captured from Adanos (environment-frames.tsv); the lower default
+    // favours long visibility over the original's heavier haze. Scale height/reference height remain tunable guesses.
     private static final boolean ADANOS_FOG = SKY_MODE == 3 && !"linear".equals(System.getProperty("artemis.fog", "adanos"));
-    private static final float FOG_BASE_DENSITY = Float.parseFloat(System.getProperty("artemis.fogBaseDensity", "0.00027"));
+    private static final float FOG_BASE_DENSITY = Float.parseFloat(System.getProperty("artemis.fogBaseDensity", "0.00012"));
     private static final float FOG_HEIGHT = Float.parseFloat(System.getProperty("artemis.fogHeight", "1000"));
     private static final float FOG_REFERENCE = Float.parseFloat(System.getProperty("artemis.fogReference", "0"));
-    private static final float FOG_START = Float.parseFloat(System.getProperty("artemis.fogStart", "0"));
-    private static final float FOG_OVERCAST_GAIN = Float.parseFloat(System.getProperty("artemis.fogOvercastGain", "6"));
+    private static final float FOG_START = Float.parseFloat(System.getProperty("artemis.fogStart", "100"));
+    private static final float FOG_OVERCAST_GAIN = Float.parseFloat(System.getProperty("artemis.fogOvercastGain", "2"));
+    /** Visual brightness of the atmosphere dome/fog at deepest night; lighting state is intentionally unaffected. */
+    private static final float NIGHT_SKY_BRIGHTNESS = Float.parseFloat(System.getProperty("artemis.nightSkyBrightness", "0.2"));
     /** Scales the sky-state ambient in atmosphere mode (env[8].w); fitted against Adanos shadow depth. */
     private static final float AMBIENT_SCALE = Float.parseFloat(System.getProperty("artemis.ambientScale", "1.0"));
     private AtmosphereLuts atmosphere;
@@ -78,6 +80,18 @@ public class EntityRenderData extends RenderData {
     private float fogDensity() {
         if (environment.fogDensity > 0f) return environment.fogDensity;
         return ADANOS_FOG ? FOG_BASE_DENSITY * (1f + FOG_OVERCAST_GAIN * Math.max(weather.getOvercast(), 0f)) : 0f;
+    }
+
+    private static float smoothstep(float edge0, float edge1, float x) {
+        float t = Math.max(0f, Math.min(1f, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3f - 2f * t);
+    }
+
+    /** Display-only night-sky scale: full brightness once the sun nears the horizon, reduced in solar night. */
+    private float nightSkyVisualScale() {
+        if (SKY_MODE != 3) return 1f;
+        float day = smoothstep(-8f, 2f, environment.sunElevationDeg);
+        return NIGHT_SKY_BRIGHTNESS + (1f - NIGHT_SKY_BRIGHTNESS) * day;
     }
     private final float[] atmoUbo = new float[AtmosphereLuts.UBO_FLOATS];
     private final RenderWeather weather;
@@ -491,7 +505,7 @@ public class EntityRenderData extends RenderData {
         float[] camPos = camera.eye();
         float fogScale = 1f - 0.6f * Math.max(weather.getOvercast(), 0f);
         float fogNear = RenderConfig.fogNear() * fogScale * fogScale;
-        float fogFar = (ADANOS_FOG ? RenderConfig.viewEdge() : RenderConfig.fogFar()) * fogScale;
+        float fogFar = ADANOS_FOG ? RenderConfig.viewEdge() : RenderConfig.fogFar() * fogScale;
 
         VulkanBuffer ubo = uniformBuffers.get(getFrameIndex());
         PointerBuffer ppData = stack.callocPointer(1);
@@ -523,7 +537,7 @@ public class EntityRenderData extends RenderData {
         data.put(ENV_OFFSET + 24, weather.getIndoor()); data.put(ENV_OFFSET + 25, fogDensity()); data.put(ENV_OFFSET + 26, FOG_HEIGHT); data.put(ENV_OFFSET + 27, FOG_REFERENCE);
         for (int i = 0; i < 3; i++) { data.put(ENV_OFFSET + 28 + i, SKY_MODE == 3 ? environment.sunDirTrue[i] : environment.sunDir[i]); data.put(ENV_OFFSET + 32 + i, environment.moonDir[i]); }
         data.put(ENV_OFFSET + 31, environment.daylight); data.put(ENV_OFFSET + 35, AMBIENT_SCALE);
-        data.put(ENV_OFFSET + 36, SUN_RADIUS); data.put(ENV_OFFSET + 37, SKY_EXPOSURE);
+        data.put(ENV_OFFSET + 36, SUN_RADIUS); data.put(ENV_OFFSET + 37, SKY_EXPOSURE * nightSkyVisualScale());
         data.put(ENV_OFFSET + 38, SKY_FOG_DIR ? 1f : 0f); data.put(ENV_OFFSET + 39, FOG_START);
         for (int c = 0; c < ShadowMap.CASCADES; c++) {
             for (int i = 0; i < 16; i++) data.put(SHADOW_OFFSET + c * 16 + i, cascadeVP[c][i]);

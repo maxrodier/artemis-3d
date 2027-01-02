@@ -8,14 +8,14 @@ public final class RenderConfig {
      * currently resident world extent. The main camera uses infinite reversed-Z, so the
      * historical "far plane" value is only a CPU visibility/culling distance.
      *
-     * Defaults are fixed world-scale values. Before streaming they approximate the
-     * existing radius-5 Faring test configuration; unlike the old worldSize-derived
-     * values they do not change when the resident sector radius changes.
+     * Defaults are fixed world-scale values chosen for the full-resident visual world;
+     * unlike the old worldSize-derived values they do not change when the resident
+     * sector radius changes.
      */
-    private static final float DEFAULT_CPU_CULL_DISTANCE = 2200f;
+    private static final float DEFAULT_CPU_CULL_DISTANCE = 3400f;
     private static final float DEFAULT_FOG_NEAR = 250f;
     private static final float DEFAULT_FOG_FAR = 1900f;
-    private static final float DEFAULT_VIEW_EDGE = 2000f;
+    private static final float DEFAULT_VIEW_EDGE = 3000f;
 
     private static final float CPU_CULL_DISTANCE = firstProp("artemis.cullDistance", "artemis.farPlane");
     private static final float FOG_NEAR = prop("artemis.fogNear");
