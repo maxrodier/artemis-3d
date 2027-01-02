@@ -33,6 +33,7 @@ layout(std430, set = 0, binding = 10) readonly buffer LocalLights {
 } lights;
 
 layout(set = 0, binding = 11) uniform sampler2D backdropCoverage;
+layout(input_attachment_index = 0, set = 0, binding = 13) uniform subpassInput sceneDepth;
 
 #include "shadow_common.glsl"
 #include "local_lights.glsl"
@@ -220,61 +221,65 @@ void main() {
     }
     if (pc.uAlphaTest > 0.0 && texel.a <= pc.uAlphaTest) discard;
 
-    // water: G3 renders it shader-driven (ge_river/ge_ocean.fx), the mesh carries no UVs.
+    // water: G3 renders it shader-driven (ge_river/ge_ocean.fx).
     // approximation of the original pipeline without reflection/refraction passes:
-    // three scrolled normal-map layers in the meshes' authored planar UVs,
-    // Schlick fresnel mixing deep-water color against a rippled sky reflection,
-    // plus a sun specular glint.
+    // three scrolled normal-map layers, Schlick fresnel mixing the water body against a
+    // rippled sky reflection, absorption by the depth of the water column, shore foam
+    // and a sun specular glint.
     if (pc.uWater > 0.5 && pc.uWater < 1.5) {
         // Match the original's open-sea cascade structure approximately: broad,
-        // medium and fine ripple layers. Fixed low mips for the two
-        // broad layers keep distant water from degenerating into a flat plane;
-        // the fine layer still uses ordinary mipmapping so close ripples alias less.
-        // Water meshes carry authored planar UVs (approximately 0.1 UV unit per
-        // metre); using them keeps the ripple field continuous across the shaped
-        // 150 m sea tiles in the original's own orientation and scale.
-        vec2 wpos = vUV;
-        vec4 s0 = textureLod(tex[materialIndex], wpos * 0.04 + vec2(pc.uTime * 0.004, pc.uTime * 0.003), 1.5);
-        vec4 s1 = textureLod(tex[materialIndex], wpos * 0.27 + vec2(pc.uTime * 0.023, pc.uTime * 0.017), 1.0);
+        // medium and fine ripple layers. A minimum mip smooths the two broad
+        // layers nearby; far away they stay one level sharper than ordinary
+        // mipmapping, which would flatten the sea, without sparkling.
+        // Mapped by world position at the sea meshes' authored scale: the low-poly
+        // backdrop tiles carry no UVs and overlap the detailed meshes, so every layer
+        // must produce the same surface.
+        vec2 wpos = vWorldPos.xy * 0.1;
+        vec2 uv0 = wpos * 0.04 + vec2(pc.uTime * 0.004, pc.uTime * 0.003);
+        vec2 uv1 = wpos * 0.27 + vec2(pc.uTime * 0.023, pc.uTime * 0.017);
+        vec4 s0 = textureLod(tex[materialIndex], uv0, max(1.5, textureQueryLod(tex[materialIndex], uv0).y - 1.0));
+        vec4 s1 = textureLod(tex[materialIndex], uv1, max(1.0, textureQueryLod(tex[materialIndex], uv1).y - 1.0));
         vec4 s2 = texture(texDetailA[materialIndex], wpos - vec2(pc.uTime * 0.019, pc.uTime * 0.029));
         vec2 xy0 = vec2(s0.a, s0.g) * 2.0 - 1.0;
         vec2 xy1 = vec2(s1.a, s1.g) * 2.0 - 1.0;
         vec2 xy2 = vec2(s2.a, s2.g) * 2.0 - 1.0;
         vec2 rippleXY = xy0 * 0.45 + xy1 * 0.75 + xy2 * 0.55;
         vec3 wn = normalize(vec3(rippleXY * 1.15, 1.35)); // mostly-up, z-up world
-        vec3 viewDir = normalize(ubo.camPos.xyz - vWorldPos);
-        float fres = 0.03 + 0.97 * pow(1.0 - max(dot(viewDir, wn), 0.0), 5.0);
-        // Shallow river water is predominantly refracted riverbed. Deep sea meshes use
-        // a more opaque body/reflection approximation so the sea bed does not show through
-        // kilometres of water. Both remain approximations: the original's depth-dependent
-        // absorption, scene refraction, and reflection pass are not implemented.
-        bool deepWater = (graphMode & 1024) != 0;
+        vec3 toWater = vWorldPos - ubo.camPos.xyz;
+        float wdist = length(toWater);
+        vec3 viewDir = -toWater / wdist;
+        // water column from the opaque scene behind the surface (infinite reversed-Z, 0 = nothing)
+        float bedDepth = subpassLoad(sceneDepth).r;
+        float viewZ = -(ubo.view * vec4(vWorldPos, 1.0)).z;
+        float stretch = bedDepth > 0.0 ? max(ubo.proj[3][2] / bedDepth / viewZ - 1.0, 0.0) : 1e4;
+        float pathLength = wdist * stretch;             // along the view ray
+        float columnDepth = abs(toWater.z) * stretch;   // vertical
+        float absorbed = 1.0 - exp(-(0.08 * pathLength + 0.3 * columnDepth));
+        float deepness = 1.0 - exp(-columnDepth / 4.0);
         float dayK = 0.04 + 0.96 * clamp(ubo.env[7].w, 0.0, 1.0);
         float wShadow = sunShadow(vWorldPos, wn);
         vec3 wLocal = localLightDiffuse(vWorldPos, wn);
-        vec3 shallowBody = vec3(0.018, 0.060, 0.070) * dayK
-            + vec3(0.010, 0.028, 0.030) * (amb * 0.5 + zoneSun * 0.03 * wShadow + wLocal * 0.5);
-        vec3 deepBody = vec3(0.025, 0.075, 0.100) * dayK
-            + vec3(0.008, 0.024, 0.030) * (amb * 0.5 + zoneSun * 0.03 * wShadow + wLocal * 0.5);
-        // Without the original's helper-volume depth absorption, use distance as
-        // a conservative opacity/absorption proxy: nearby riverbeds can show through,
-        // but bay-scale water must not turn into a mosaic of terrain triangles.
-        float wdist = length(vWorldPos - ubo.camPos.xyz);
-        float absorptionProxy = deepWater ? 1.0 : smoothstep(70.0, 420.0, wdist);
-        vec3 body = deepWater ? deepBody : mix(shallowBody, deepBody, absorptionProxy * 0.85);
+        vec3 body = mix(vec3(0.018, 0.060, 0.070), vec3(0.025, 0.075, 0.100), deepness) * dayK
+            + mix(vec3(0.010, 0.028, 0.030), vec3(0.008, 0.024, 0.030), deepness)
+                * (amb * 0.5 + zoneSun * 0.03 * wShadow + wLocal * 0.5);
         vec3 reflectedSky = skyIsAtmosphere()
             ? atmosphereRadiance(reflect(-viewDir, wn))
             : mix(gndAmb, skyAmb, 0.9);
-        vec3 skyRefl = reflectedSky * (deepWater ? 0.28 : mix(0.58, 0.34, absorptionProxy));
-        vec3 wcol = mix(body, skyRefl, fres * (deepWater ? 0.65 : 1.0));
-        // Original sea meshes use blend mode 0 (opaque). Deep ocean/low-poly
-        // water is also opaque in this approximation: kilometres of sea must not
-        // show terrain or overlapping coplanar water tiles through it. Shallow
-        // river/lake water retains distance-dependent transparency.
-        float shallowAlpha = clamp(0.42 + 0.34 * fres + 0.45 * absorptionProxy, 0.0, 0.95);
-        float waterAlpha = deepWater ? 1.0 : shallowAlpha;
+        vec3 skyRefl = reflectedSky * mix(0.58, 0.28, deepness);
+        float fres = (0.03 + 0.97 * pow(1.0 - max(dot(viewDir, wn), 0.0), 5.0)) * mix(1.0, 0.65, deepness);
         vec3 h = normalize(viewDir + l);
-        wcol += zoneSun * wShadow * pow(max(dot(wn, h), 0.0), 180.0) * 1.6;
+        vec3 glint = zoneSun * wShadow * pow(max(dot(wn, h), 0.0), 180.0) * 1.6;
+        // blended over the bed: reflection + transmitted share of the body, the rest shows the bed
+        float waterAlpha = fres + absorbed * (1.0 - fres);
+        vec3 premultiplied = fres * skyRefl + (1.0 - fres) * absorbed * body + glint;
+        // broken foam line in the shallowest water, faded out before it can alias
+        float foam = (1.0 - smoothstep(0.05, 0.5, columnDepth)) * smoothstep(-0.1, 0.5, xy1.x + xy2.y)
+            * (1.0 - smoothstep(60.0, 200.0, wdist)) * 0.6;
+        vec3 foamColor = 0.5 * (amb + zoneSun * wShadow * max(dot(wn, l), 0.0) + wLocal);
+        premultiplied = mix(premultiplied, foamColor, foam);
+        waterAlpha = mix(waterAlpha, 1.0, foam);
+        vec3 wcol = premultiplied / max(waterAlpha, 1e-4);
+        waterAlpha *= smoothstep(0.0, 0.12, columnDepth); // soft shoreline
         float wf = clamp((wdist - fogStart) / max(fogEnd - fogStart, 1.0), 0.0, 1.0);
         float wfog = wf * wf * 0.6 + wf * 0.4;
         if (adanosFogOn()) wfog = mix(adanosFogAmount(vWorldPos), wfog, fogW > 0.001 ? zw : 0.0);

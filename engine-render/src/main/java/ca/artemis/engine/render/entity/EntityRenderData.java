@@ -331,16 +331,22 @@ public class EntityRenderData extends RenderData {
             set.updateDescriptorImage(DescriptorSet.ImageDescriptor.combinedImageSampler(
                 backdropCoverage.getView(), world.getSampler(), VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
                 11, DescriptorType.COMBINED_IMAGE_SAMPLER);
+            bindSceneDepth(set, f);
             descriptorSets.add(new DescriptorSet[] {set});
         }
+    }
+
+    private void bindSceneDepth(DescriptorSet set, int frame) {
+        set.updateDescriptorImage(DescriptorSet.ImageDescriptor.image(entityRenderer.getFramebufferObject().getDepthImageView(frame),
+            VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL), 13, DescriptorType.INPUT_ATTACHMENT);
     }
 
     private ca.artemis.vulkan.api.framebuffer.FramebufferObject boundTargets;
     private int updateCount;
 
     /**
-     * The entity framebuffer is recreated on window resize; the lighting descriptor sets reference its G-buffer
-     * and depth views as input attachments, so rebind them whenever the framebuffer object changed.
+     * The entity framebuffer is recreated on window resize; the lighting and world descriptor sets reference its
+     * G-buffer and depth views as input attachments, so rebind them whenever the framebuffer object changed.
      * (Resize runs after vkDeviceWaitIdle, so the sets are not in use.)
      */
     private void refreshLightTargets(VulkanContext context) {
@@ -354,6 +360,7 @@ public class EntityRenderData extends RenderData {
             }
             set.updateDescriptorImage(DescriptorSet.ImageDescriptor.image(fbo.getDepthImageView(f), VK11.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL), 4, DescriptorType.INPUT_ATTACHMENT);
         }
+        for (int f = 0; f < descriptorSets.size(); f++) bindSceneDepth(descriptorSets.get(f)[0], f);
         boundTargets = fbo;
     }
 

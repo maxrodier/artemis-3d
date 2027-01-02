@@ -1006,7 +1006,6 @@ public class OriginalWorldLoader {
                 meshSet.cellCount = instanceBuild.cellCount;
                 meshSet.cellSphere = instanceBuild.cellSphere;
             }
-            if (entry.getKey().contains("world_oceanmesh")) meshSet.graphModeBits = 1024;
             if (levels.length > 1) {
                 meshSet.meshLevels = levels;
                 meshSet.meshLodScale = lodInfo == null ? 1f : lodInfo.lodScale;
@@ -1044,8 +1043,6 @@ public class OriginalWorldLoader {
             if ((type == BackdropScan.TERRAIN || type == BackdropScan.OBJECT) && !unclippedBarrier) {
                 writeBackdropClipMetadata(meshSet.instances);
                 meshSet.graphModeBits = type == BackdropScan.OBJECT ? 512 | 2048 : 512;
-            } else if (type == BackdropScan.WATER || type == BackdropScan.OCEAN) {
-                meshSet.graphModeBits = 1024;
             }
             for (int r = 0; r < gpuMesh.rangeMaterial.length; r++) {
                 Material material = mats.materials.get(gpuMesh.rangeMaterial[r]);

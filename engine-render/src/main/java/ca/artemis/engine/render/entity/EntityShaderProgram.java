@@ -84,6 +84,7 @@ public class EntityShaderProgram extends ShaderProgram {
             .addPoolSize(DescriptorType.COMBINED_IMAGE_SAMPLER,
                 (MATERIAL_TEXTURE_CAPACITY * 4 + 10) * MAX_DESCRIPTOR_SETS)
             .addPoolSize(DescriptorType.STORAGE_BUFFER, MAX_DESCRIPTOR_SETS)
+            .addPoolSize(DescriptorType.INPUT_ATTACHMENT, MAX_DESCRIPTOR_SETS)
             .setMaxSets(MAX_DESCRIPTOR_SETS)
             .build(device);
     }
@@ -121,6 +122,9 @@ public class EntityShaderProgram extends ShaderProgram {
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 // fourth sun cascade (the first three are bindings 7-9)
                 .addDescriptorSetLayoutBinding(12, DescriptorType.COMBINED_IMAGE_SAMPLER, 1,
+                    VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
+                // scene depth behind forward water (forward subpass only)
+                .addDescriptorSetLayoutBinding(13, DescriptorType.INPUT_ATTACHMENT, 1,
                     VK11.VK_SHADER_STAGE_FRAGMENT_BIT)
                 .build(device)
         };

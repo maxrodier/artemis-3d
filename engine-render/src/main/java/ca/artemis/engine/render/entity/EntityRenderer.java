@@ -111,7 +111,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
     /**
      * Single render pass, three subpasses:
      * 0 G-buffer fill (albedo, normal, baked/AO + depth), 1 lighting resolve (inputs -> HDR colour),
-     * 2 forward water/blend over the lit image with read-only depth.
+     * 2 forward water/blend over the lit image with read-only depth (also an input for water).
      * Attachments: 0 HDR colour, 1 albedo, 2 normal, 3 baked, 4 depth.
      */
     private RenderPass createDeferredRenderPass(VulkanDevice device) {
@@ -143,7 +143,7 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
                 .setFinalLayout(VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
             .addSubpass(new RenderPass.Subpass(new int[]{1, 2, 3}, new int[]{}, RenderPass.Subpass.DepthMode.READ_WRITE))
             .addSubpass(new RenderPass.Subpass(new int[]{0}, new int[]{1, 2, 3, 4}, RenderPass.Subpass.DepthMode.NONE))
-            .addSubpass(new RenderPass.Subpass(new int[]{0}, new int[]{}, RenderPass.Subpass.DepthMode.READ_ONLY))
+            .addSubpass(new RenderPass.Subpass(new int[]{0}, new int[]{4}, RenderPass.Subpass.DepthMode.READ_ONLY))
             .addDependency(new RenderPass.Dependency(VK11.VK_SUBPASS_EXTERNAL, 0, colorOut | VK11.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, colRW | dsRW,
                 colorOut | fragTests, colRW | dsRW))
             .addDependency(new RenderPass.Dependency(0, 1, colorOut | VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
@@ -152,7 +152,8 @@ public class EntityRenderer extends Renderer<EntityRenderData, FramebufferObject
             .addDependency(new RenderPass.Dependency(1, 2, colorOut, VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                 colorOut | fragTests, colRW | VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK11.VK_DEPENDENCY_BY_REGION_BIT))
             .addDependency(new RenderPass.Dependency(0, 2, VK11.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                fragTests, VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK11.VK_DEPENDENCY_BY_REGION_BIT))
+                fragTests | VK11.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK11.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK11.VK_ACCESS_INPUT_ATTACHMENT_READ_BIT, VK11.VK_DEPENDENCY_BY_REGION_BIT))
             .build(device);
     }
 
