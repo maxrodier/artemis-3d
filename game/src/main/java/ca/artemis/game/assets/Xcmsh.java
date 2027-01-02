@@ -237,6 +237,7 @@ public final class Xcmsh {
         if (type == 1 || type == 3) return 3;
         if (type == 2) return 4;
         if (type == STREAM_TEXCOORD || type == 73) return 2;
+        if (type == 72) return 3;
         if (type >= 13 && type <= 72) {
             switch ((type - 13) % 3) {
                 case 0: return 3;

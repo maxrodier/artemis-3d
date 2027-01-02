@@ -1,10 +1,15 @@
 package ca.artemis.game.assets;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 
-/** Plain-java regression runner (no JUnit in the offline repo). */
+/** JUnit regression suite for the original Gothic asset readers. */
 public class G3PakTests {
 
     private static int failed, passed;
@@ -30,13 +35,14 @@ public class G3PakTests {
         return count;
     }
 
-    public static void main(String[] args) throws Exception {
-        Path game = args.length > 0 ? Path.of(args[0]) : ca.artemis.game.world.OriginalWorldLoader.GAME_DIRECTORY;
+    static int run(Path game) throws Exception {
+        failed = 0;
+        passed = 0;
         Path data = Files.isDirectory(game.resolve("Data")) ? game.resolve("Data") : game;
         Path speedtrees = data.resolve("Speedtrees.pak");
         if (!Files.exists(speedtrees)) {
             System.out.println("SKIP: original Gothic 3 Data/Speedtrees.pak not found");
-            return;
+            return 0;
         }
 
         try (G3Pak pak = G3Pak.open(speedtrees)) {
@@ -147,6 +153,23 @@ public class G3PakTests {
             }
             check("xcmsh indices reference local vertices", indexed == crystal.elements().size(),
                 indexed + "/" + crystal.elements().size());
+
+            int type72Meshes = 0;
+            for (int variant = 1; variant <= 4; variant++) {
+                for (String kind : new String[] {"spiderwebs", "roots"}) {
+                    String name = "g3_myrtana_city_geldern_01/g3_myrtana_geldern_dungeon_" + kind + "_0" + variant + ".xcmsh";
+                    byte[] bytes = meshes.read(name);
+                    Xcmsh mesh = Xcmsh.parse(bytes);
+                    if (mesh.endOffset() == bytes.length) type72Meshes++;
+                    for (Xcmsh.MeshElement element : mesh.elements()) {
+                        Xcmsh.StreamArray type72 = element.stream(72);
+                        if (type72 == null || type72.count() != element.vertexCount() || type72.components() != 3) {
+                            type72Meshes = -1000;
+                        }
+                    }
+                }
+            }
+            check("type72 xcmsh vertex streams parse to end", type72Meshes == 8, "valid meshes " + type72Meshes);
 
             Xcmsh landscape = Xcmsh.parse(meshes.read("G3_Myrtana_Landscape_01/LOD/G3_Myrtana_Landscape_Cell_142.xcmsh"));
             check("genome xcmsh landscape element count", landscape.elements().size() == 4,
@@ -442,6 +465,14 @@ public class G3PakTests {
         }
 
         System.out.println(passed + " passed, " + failed + " failed");
-        if (failed > 0) System.exit(1);
+        return failed;
+    }
+
+    @Test
+    void gothicAssetRegressionSuite() throws Exception {
+        Path game = ca.artemis.game.world.OriginalWorldLoader.GAME_DIRECTORY;
+        Path data = Files.isDirectory(game.resolve("Data")) ? game.resolve("Data") : game;
+        Assumptions.assumeTrue(Files.exists(data.resolve("Speedtrees.pak")), "original Gothic 3 data is not installed");
+        assertEquals(0, run(game));
     }
 }
