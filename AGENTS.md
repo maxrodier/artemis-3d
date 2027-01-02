@@ -36,6 +36,8 @@ java -Dartemis.vulkan.validation=true -Dartemis.width=800 -Dartemis.height=600 \
 
 For both smoke runs, inspect output for `[vulkan error/validation]` or `[vulkan warning/validation]` lines; the expected count is zero. Ordinary `[vulkan memory]` telemetry is not a validation diagnostic.
 
+For byte-identical before/after captures, add `-Dartemis.animTime=10 -Dartemis.dayMinutes=0 -Dartemis.autoExposure=false`; without a fixed animation time, two runs of the same build differ slightly.
+
 ## Runtime data location
 
 The original game installation is configured by `-Dartemis.gothic3.install` or `ARTEMIS_GOTHIC3_INSTALL`. The path may be either the installation directory containing `Data/` or the `Data` directory itself. Defaults are the standard Linux Steam install locations under the current user's home directory.

@@ -64,6 +64,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private static final float SATURATION = floatProperty("artemis.saturation", 1.05f);
     private static final boolean POST_ENABLED = Boolean.parseBoolean(System.getProperty("artemis.post", "true"));
     private static final boolean GI_ENABLED = Boolean.parseBoolean(System.getProperty("artemis.gi", "true"));
+    private static final String AA_MODE = System.getProperty("artemis.aa", "off");
     private static final float GI_RADIUS = floatProperty("artemis.giRadius", 2.5f);
     private static final float GI_STRENGTH = floatProperty("artemis.giStrength", 8.0f);
     private static final float AO_STRENGTH = floatProperty("artemis.aoStrength", 1.0f);
@@ -99,6 +100,8 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private FramebufferObject giA;
     private FramebufferObject giB;
     private FramebufferObject sceneGI;
+    private final SpatialAntiAliasing antiAliasing; // null when off
+    private FramebufferObject antiAliasingInput;
     private final VulkanBuffer[] captureReadbackBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
     private final FramebufferCapture[] framebufferCaptures = new FramebufferCapture[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
     private final VulkanBuffer[] exposureReadbackBuffers = new VulkanBuffer[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
@@ -123,6 +126,17 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         createBloomTargets(context.getDevice(), context.getMemoryAllocator());
         createGiTargets(context.getDevice(), context.getMemoryAllocator());
         createExposureReadbackBuffers(context.getMemoryAllocator());
+        // without post the composite output is raw HDR, which spatial AA cannot work on
+        antiAliasing = POST_ENABLED ? SpatialAntiAliasing.create(AA_MODE, context) : null;
+        createAntiAliasingInput();
+    }
+
+    private void createAntiAliasingInput() {
+        if (antiAliasing == null) return;
+        SurfaceSupportDetails surface = context.getSurfaceSupportDetails();
+        antiAliasingInput = createBloomTarget(context.getDevice(), context.getMemoryAllocator(),
+            surface.getSurfaceExtent().width(), surface.getSurfaceExtent().height());
+        antiAliasing.resize(antiAliasingInput, framebufferObject, renderPass);
     }
 
     private static float floatProperty(String name, float fallback) {
@@ -138,6 +152,10 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         destroyExposureReadbackBuffers();
         destroyBloomTargets(device, allocator);
         destroyGiTargets(device, allocator);
+        if (antiAliasing != null) {
+            antiAliasing.close();
+            antiAliasingInput.close();
+        }
         for (PrimaryCommandBuffer buffer : commandBuffers) buffer.close();
         for (CommandPool pool : commandPools) pool.close();
         super.close();
@@ -150,9 +168,11 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         destroyCaptureReadbackBuffers();
         destroyBloomTargets(context.getDevice(), context.getMemoryAllocator());
         destroyGiTargets(context.getDevice(), context.getMemoryAllocator());
+        if (antiAliasing != null) antiAliasingInput.close();
         super.regenerate();
         createBloomTargets(context.getDevice(), context.getMemoryAllocator());
         createGiTargets(context.getDevice(), context.getMemoryAllocator());
+        createAntiAliasingInput();
     }
 
     @Override
@@ -600,12 +620,13 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
             VK11.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK11.VK_ACCESS_SHADER_READ_BIT);
 
         // 12. full-resolution composite: scene + narrow/wide bloom, exposure, ACES and simple grading
-        VulkanFramebuffer output = framebufferObject.getFramebuffer(frameIndex);
+        VulkanFramebuffer output = (antiAliasing != null ? antiAliasingInput : framebufferObject).getFramebuffer(frameIndex);
         commandBuffer.beginRenderPassCmd(stack, renderPass.getHandle(), output.getHandle(), output.getWidth(), output.getHeight(),
             clearValues, VK11.VK_SUBPASS_CONTENTS_INLINE);
         drawFullscreen(stack, commandBuffer, shaderProgram.getCompositePipeline(), renderData.getCompositeSet(frameIndex),
             renderData.getExposure(), BLOOM_STRENGTH, SATURATION, POST_ENABLED ? 1.0f : 0.0f);
         commandBuffer.endRenderPassCmd();
+        if (antiAliasing != null) antiAliasing.record(commandBuffer, stack, frameIndex);
         recordFramebufferCapture(commandBuffer, stack, frameIndex);
 
         if (profiler != null) {
@@ -737,7 +758,7 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         commandBuffer.drawIndexedCmd(Math.toIntExact(renderData.getQuad().getIndexBuffer().getLength()), 1);
     }
 
-    private static void barrier(VkCommandBuffer commandBuffer, MemoryStack stack, int srcStage, int dstStage, int srcAccess, int dstAccess) {
+    static void barrier(VkCommandBuffer commandBuffer, MemoryStack stack, int srcStage, int dstStage, int srcAccess, int dstAccess) {
         VkMemoryBarrier.Buffer memoryBarrier = VkMemoryBarrier.calloc(1, stack)
             .sType(VK11.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
             .srcAccessMask(srcAccess)

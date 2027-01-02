@@ -141,6 +141,8 @@ A full day lasts 60 real minutes by default; change it with `-Dartemis.dayMinute
 
 `-Dartemis.shadowDebugCascades=true` tints surfaces red, green, blue and yellow by sun-shadow cascade.
 
+`-Dartemis.aa=off|fxaa|smaa` selects spatial anti-aliasing of the final image (default `off`). `smaa` is [SMAA 1x](https://github.com/iryoku/smaa) (MIT, high preset), whose shader, license and lookup tables are in `engine-render/src/main/resources/shaders/aa/smaa/`. Neither mode is temporal, so neither is expected to stop shimmer on moving shadows or leaves. It has no effect with `-Dartemis.post=false`.
+
 ## Oracle comparison tooling
 
 `tools/oracle_capture.sh` captures an Adanos `g3-camera-route-v1` file with matching frozen-time/origin/FOV defaults:
