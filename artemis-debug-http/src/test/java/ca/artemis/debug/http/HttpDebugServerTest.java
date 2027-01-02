@@ -11,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -59,6 +60,7 @@ class HttpDebugServerTest {
         assertEquals(200, response.statusCode());
         assertTrue(response.body().contains("Artemis Debug Control"));
         assertTrue(response.body().contains("/time-of-day"));
+        assertTrue(response.body().contains("Exposure adaptation"));
         assertTrue(!response.body().contains(TOKEN));
     }
 
@@ -194,6 +196,42 @@ class HttpDebugServerTest {
 
 
     @Test
+    void returnsRendererParameters() throws Exception {
+        HttpResponse<String> response = send(authorized(request("/parameters")).build());
+
+        assertEquals(200, response.statusCode());
+        JsonNode parameters = objectMapper.readTree(response.body()).get("parameters");
+        assertEquals(1.5f, (float) parameters.get("artemis.exposureBrightenStops").asDouble(), 0.001f);
+        assertEquals(0.6f, (float) parameters.get("artemis.exposureDarkenSeconds").asDouble(), 0.001f);
+    }
+
+    @Test
+    void rendererParametersSubmitImmutableNumericCommand() throws Exception {
+        HttpResponse<String> response = send(authorized(request(
+            "/parameters?artemis.exposureBrightenStops=0.75&artemis.exposureDarkenSeconds=2.5")
+            .POST(HttpRequest.BodyPublishers.noBody())).build());
+
+        assertEquals(202, response.statusCode());
+        assertEquals("set-renderer-parameters", objectMapper.readTree(response.body()).get("type").asText());
+        DebugCommandCenter.PendingCommand pending = context.commandCenter.poll().orElseThrow();
+        assertEquals(0.75f, pending.command().numericValues().get("artemis.exposureBrightenStops"));
+        assertEquals(2.5f, pending.command().numericValues().get("artemis.exposureDarkenSeconds"));
+    }
+
+    @Test
+    void rendererParametersRejectMissingOrNonNumericValuesBeforeSubmission() throws Exception {
+        int initialRequestCount = context.submittedCount;
+
+        assertEquals(400, send(authorized(request("/parameters")
+            .POST(HttpRequest.BodyPublishers.noBody())).build()).statusCode());
+        assertEquals(400, send(authorized(request("/parameters?artemis.exposureBrightenStops=never")
+            .POST(HttpRequest.BodyPublishers.noBody())).build()).statusCode());
+        assertEquals(400, send(authorized(request("/parameters?artemis.exposureBrightenStops=NaN")
+            .POST(HttpRequest.BodyPublishers.noBody())).build()).statusCode());
+        assertEquals(initialRequestCount, context.submittedCount);
+    }
+
+    @Test
     void timeOfDaySubmitsNumericHourCommand() throws Exception {
         HttpResponse<String> response = send(authorized(request("/time-of-day?hour=12")
             .POST(HttpRequest.BodyPublishers.noBody())).build());
@@ -274,6 +312,16 @@ class HttpDebugServerTest {
         @Override
         public DebugRenderStats getRenderStats() {
             return new DebugRenderStats(12, 12, 12, 0, 1, 800, 600, false);
+        }
+
+        @Override
+        public Map<String, Float> getRendererParameters() {
+            return Map.of(
+                "artemis.exposureBrightenStops", 1.5f,
+                "artemis.exposureDarkenStops", 1.5f,
+                "artemis.exposureBrightenSeconds", 1.5f,
+                "artemis.exposureDarkenSeconds", 0.6f
+            );
         }
     }
 }

@@ -111,6 +111,11 @@ final class HttpDebugServer implements AutoCloseable {
                 sendJson(exchange, 200, resourcesNode());
             } else if("GET".equals(method) && path.equals(API_ROOT + "/stats")) {
                 sendJson(exchange, 200, statsNode(context.getRenderStats()));
+            } else if("GET".equals(method) && path.equals(API_ROOT + "/parameters")) {
+                sendJson(exchange, 200, parametersNode(context.getRendererParameters()));
+            } else if("POST".equals(method) && path.equals(API_ROOT + "/parameters")) {
+                DebugRequestSnapshot snapshot = context.submit(DebugCommand.setRendererParameters(parseRendererParameters(query)));
+                sendJson(exchange, 202, requestNode(snapshot));
             } else if("GET".equals(method) && path.startsWith(API_ROOT + "/requests/")) {
                 handleGetRequest(exchange, path);
             } else if("POST".equals(method) && path.equals(API_ROOT + "/framebuffer/capture")) {
@@ -188,6 +193,15 @@ final class HttpDebugServer implements AutoCloseable {
         return root;
     }
 
+    private ObjectNode parametersNode(Map<String, Float> parameters) {
+        ObjectNode root = objectMapper.createObjectNode();
+        ObjectNode values = root.putObject("parameters");
+        for(Map.Entry<String, Float> entry : parameters.entrySet()) {
+            values.put(entry.getKey(), entry.getValue());
+        }
+        return root;
+    }
+
     private ObjectNode statsNode(DebugRenderStats stats) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("renderedFrames", stats.renderedFrames());
@@ -237,6 +251,26 @@ final class HttpDebugServer implements AutoCloseable {
 
     private static Optional<String> outputName(Map<String, String> query) {
         return Optional.ofNullable(query.get("output"));
+    }
+
+    private static Map<String, Float> parseRendererParameters(Map<String, String> query) {
+        if(query.isEmpty()) {
+            throw new HttpStatusException(400, "bad-request", "At least one renderer parameter query value is required");
+        }
+        Map<String, Float> parameters = new HashMap<>();
+        for(Map.Entry<String, String> entry : query.entrySet()) {
+            float value;
+            try {
+                value = Float.parseFloat(entry.getValue());
+            } catch(NumberFormatException e) {
+                throw new HttpStatusException(400, "bad-request", entry.getKey() + " must be a finite number");
+            }
+            if(!Float.isFinite(value)) {
+                throw new HttpStatusException(400, "bad-request", entry.getKey() + " must be a finite number");
+            }
+            parameters.put(entry.getKey(), value);
+        }
+        return parameters;
     }
 
     private static float parseHour(Map<String, String> query) {

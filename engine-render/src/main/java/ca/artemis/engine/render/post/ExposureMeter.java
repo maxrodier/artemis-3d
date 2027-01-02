@@ -13,22 +13,41 @@ public final class ExposureMeter {
     private static final float KEEP_START = 0.40f;
     private static final float KEEP_END = 0.95f;
 
-    private final float minExposure;
-    private final float maxExposure;
-    private final float brightenStops;
-    private final float darkenStops;
-    private final float brightenSeconds;
-    private final float darkenSeconds;
+    /** Immutable exposure adaptation tuning. Render-thread updates replace this atomically for debug readers. */
+    public record Tuning(float minExposure, float maxExposure, float brightenStops, float darkenStops,
+            float brightenSeconds, float darkenSeconds) {
+        public Tuning {
+            if(!Float.isFinite(minExposure) || minExposure <= 0f) {
+                throw new IllegalArgumentException("Minimum exposure must be finite and positive");
+            }
+            if(!Float.isFinite(maxExposure) || maxExposure < minExposure) {
+                throw new IllegalArgumentException("Maximum exposure must be finite and at least the minimum exposure");
+            }
+            if(!Float.isFinite(brightenStops) || brightenStops < 0f
+                || !Float.isFinite(darkenStops) || darkenStops < 0f) {
+                throw new IllegalArgumentException("Exposure correction stops must be finite and non-negative");
+            }
+            if(!Float.isFinite(brightenSeconds) || brightenSeconds < 0f
+                || !Float.isFinite(darkenSeconds) || darkenSeconds < 0f) {
+                throw new IllegalArgumentException("Exposure adaptation time constants must be finite and non-negative");
+            }
+        }
+    }
+
+    private volatile Tuning tuning;
     private float currentLogExposure = Float.NaN;
 
     public ExposureMeter(float minExposure, float maxExposure, float brightenStops, float darkenStops,
         float brightenSeconds, float darkenSeconds) {
-        this.minExposure = minExposure;
-        this.maxExposure = maxExposure;
-        this.brightenStops = brightenStops;
-        this.darkenStops = darkenStops;
-        this.brightenSeconds = brightenSeconds;
-        this.darkenSeconds = darkenSeconds;
+        this.tuning = new Tuning(minExposure, maxExposure, brightenStops, darkenStops, brightenSeconds, darkenSeconds);
+    }
+
+    public Tuning getTuning() {
+        return tuning;
+    }
+
+    public void setTuning(Tuning tuning) {
+        this.tuning = java.util.Objects.requireNonNull(tuning, "tuning");
     }
 
     public float update(float measuredMeanLog, float baselineExposure, float referenceMeanLog) {
@@ -36,15 +55,16 @@ public final class ExposureMeter {
     }
 
     public float update(float measuredMeanLog, float baselineExposure, float referenceMeanLog, float deltaSeconds) {
+        Tuning tuning = this.tuning;
         float correction = referenceMeanLog - measuredMeanLog;
-        correction = Math.max(-darkenStops, Math.min(brightenStops, correction));
+        correction = Math.max(-tuning.darkenStops(), Math.min(tuning.brightenStops(), correction));
         float targetLog = log2(baselineExposure) + correction;
-        targetLog = Math.max(log2(minExposure), Math.min(log2(maxExposure), targetLog));
+        targetLog = Math.max(log2(tuning.minExposure()), Math.min(log2(tuning.maxExposure()), targetLog));
         if(!Float.isFinite(currentLogExposure)) {
             currentLogExposure = targetLog;
         } else {
             float timeConstant = Math.max(0.001f,
-                targetLog > currentLogExposure ? brightenSeconds : darkenSeconds);
+                targetLog > currentLogExposure ? tuning.brightenSeconds() : tuning.darkenSeconds());
             float blend = 1f - (float)Math.exp(-Math.max(0f, deltaSeconds) / timeConstant);
             currentLogExposure += (targetLog - currentLogExposure) * blend;
         }

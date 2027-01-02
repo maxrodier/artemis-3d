@@ -77,6 +77,9 @@ td { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font
 .log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
 .log div { padding: 4px 0; border-bottom: 1px solid #26313c; }
 .small { color: var(--muted); font-size: 12px; }
+.tuning-grid { display: grid; grid-template-columns: 1fr 96px; gap: 7px 10px; align-items: center; margin-top: 10px; }
+.tuning-grid label { margin: 0; }
+.tuning-grid input { text-align: right; }
 </style>
 </head>
 <body>
@@ -123,6 +126,24 @@ td { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font
       <button id="captureFrame" class="primary">Capture framebuffer</button>
       <div id="captureStatus" class="status"></div>
     </section>
+
+    <section class="card">
+      <h2>Exposure adaptation</h2>
+      <div class="small">Live scene-meter correction. Set either stop value to 0 to disable that direction of correction.</div>
+      <div class="tuning-grid">
+        <label for="exposureBrightenStops">Brighten limit (stops)</label>
+        <input id="exposureBrightenStops" type="number" min="0" step="0.05" value="1.5">
+        <label for="exposureDarkenStops">Darken limit (stops)</label>
+        <input id="exposureDarkenStops" type="number" min="0" step="0.05" value="1.5">
+        <label for="exposureBrightenSeconds">Brighten time (seconds)</label>
+        <input id="exposureBrightenSeconds" type="number" min="0" step="0.05" value="1.5">
+        <label for="exposureDarkenSeconds">Darken time (seconds)</label>
+        <input id="exposureDarkenSeconds" type="number" min="0" step="0.05" value="0.6">
+      </div>
+      <button id="applyExposure" class="primary">Apply exposure tuning</button>
+      <button id="defaultExposure">Apply defaults</button>
+      <div id="exposureStatus" class="status"></div>
+    </section>
   </div>
 
   <section class="card">
@@ -154,6 +175,13 @@ const resourcesNode = document.getElementById('resources');
 const requestLog = document.getElementById('requestLog');
 const hourRange = document.getElementById('hourRange');
 const hourNumber = document.getElementById('hourNumber');
+const exposureInputs = {
+  'artemis.exposureBrightenStops': document.getElementById('exposureBrightenStops'),
+  'artemis.exposureDarkenStops': document.getElementById('exposureDarkenStops'),
+  'artemis.exposureBrightenSeconds': document.getElementById('exposureBrightenSeconds'),
+  'artemis.exposureDarkenSeconds': document.getElementById('exposureDarkenSeconds')
+};
+let exposureValuesLoaded = false;
 
 document.getElementById('endpoint').textContent = location.origin + API_ROOT;
 
@@ -292,6 +320,60 @@ function renderResources(resources) {
   }
 }
 
+function renderParameters(parameters) {
+  const available = Object.keys(exposureInputs)
+    .some(name => Object.prototype.hasOwnProperty.call(parameters, name));
+  for (const [name, input] of Object.entries(exposureInputs)) {
+    input.disabled = !available;
+    if (Object.prototype.hasOwnProperty.call(parameters, name)) {
+      input.value = String(parameters[name]);
+    }
+  }
+  document.getElementById('applyExposure').disabled = !available;
+  document.getElementById('defaultExposure').disabled = !available;
+  if (!available) {
+    setStatus(document.getElementById('exposureStatus'), 'Metered exposure is not active in this renderer.', 'error');
+  }
+  exposureValuesLoaded = true;
+}
+
+async function refreshParameters() {
+  const body = await api('/parameters');
+  renderParameters(body.parameters || {});
+}
+
+function exposureParameterQuery() {
+  const query = new URLSearchParams();
+  for (const [name, input] of Object.entries(exposureInputs)) {
+    const rawValue = input.value.trim();
+    const value = Number(rawValue);
+    if (rawValue === '' || !Number.isFinite(value) || value < 0) {
+      throw new Error('Exposure values must be finite non-negative numbers.');
+    }
+    query.append(name, rawValue);
+  }
+  return query.toString();
+}
+
+async function applyExposureParameters() {
+  let query;
+  try {
+    query = exposureParameterQuery();
+  } catch (error) {
+    setStatus(document.getElementById('exposureStatus'), error.message, 'error');
+    return;
+  }
+  const status = document.getElementById('exposureStatus');
+  const request = await submitAndTrack('/parameters?' + query, status, 'applying exposure tuning…');
+  if (request && request.status === 'completed') {
+    try {
+      await refreshParameters();
+    } catch (error) {
+      setStatus(status, error.message, 'error');
+    }
+  }
+}
+
 async function refreshState() {
   if (!token()) {
     setStatus(connectionStatus, 'No token configured.', 'error');
@@ -302,6 +384,7 @@ async function refreshState() {
     renderStats(stats);
     const resources = await api('/resources');
     renderResources(resources.resources || []);
+    if (!exposureValuesLoaded) await refreshParameters();
     setStatus(connectionStatus, 'Connected.', 'ok');
   } catch (error) {
     setStatus(connectionStatus, error.status === 401 ? 'Unauthorized. Check the debug token.' : error.message, 'error');
@@ -319,6 +402,7 @@ document.querySelectorAll('[data-hour]').forEach(button => {
 
 document.getElementById('saveToken').addEventListener('click', () => {
   localStorage.setItem('artemis.debug.token', token());
+  exposureValuesLoaded = false;
   refreshState();
 });
 document.getElementById('clearToken').addEventListener('click', () => {
@@ -333,6 +417,14 @@ document.getElementById('setTime').addEventListener('click', () => {
 document.getElementById('captureFrame').addEventListener('click', () => {
   const output = document.getElementById('captureOutput').value.trim() || 'frame.png';
   submitAndTrack('/framebuffer/capture?output=' + encodeURIComponent(output), document.getElementById('captureStatus'), 'capturing framebuffer…');
+});
+document.getElementById('applyExposure').addEventListener('click', applyExposureParameters);
+document.getElementById('defaultExposure').addEventListener('click', () => {
+  exposureInputs['artemis.exposureBrightenStops'].value = '1.5';
+  exposureInputs['artemis.exposureDarkenStops'].value = '1.5';
+  exposureInputs['artemis.exposureBrightenSeconds'].value = '1.5';
+  exposureInputs['artemis.exposureDarkenSeconds'].value = '0.6';
+  applyExposureParameters();
 });
 
 refreshState();

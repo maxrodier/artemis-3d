@@ -1,6 +1,7 @@
 package ca.artemis.engine.render.post;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
@@ -50,6 +51,22 @@ class ExposureMeterTest {
         float repeated = twoSteps.update(-7.088f, 4.2f, -5.088f, 0.25f);
         repeated = twoSteps.update(-7.088f, 4.2f, -5.088f, 0.25f);
         assertEquals(single, repeated, 0.01f);
+    }
+
+    @Test
+    void runtimeTuningCanDisableSceneCorrection() {
+        ExposureMeter meter = new ExposureMeter(1f, 64f, 4f, 4f, 1.5f, 0.6f);
+        meter.setTuning(new ExposureMeter.Tuning(1f, 64f, 0f, 0f, 1.5f, 0.6f));
+        meter.reset(4.2f);
+        assertEquals(4.2f, meter.update(-12.0f, 4.2f, -5.088f, 0.5f), 0.001f);
+    }
+
+    @Test
+    void tuningRejectsNegativeCorrectionAndTimeConstants() {
+        assertThrows(IllegalArgumentException.class,
+            () -> new ExposureMeter.Tuning(1f, 64f, -0.1f, 0f, 1f, 1f));
+        assertThrows(IllegalArgumentException.class,
+            () -> new ExposureMeter.Tuning(1f, 64f, 0f, 0f, -0.1f, 1f));
     }
 
     private static void writeHalfPixel(ByteBuffer out, float value) {

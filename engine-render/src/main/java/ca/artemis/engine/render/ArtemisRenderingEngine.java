@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.ServiceLoader;
@@ -128,6 +129,11 @@ public class ArtemisRenderingEngine extends RenderingEngine {
             public DebugRenderStats getRenderStats() {
                 return getDebugStats();
             }
+
+            @Override
+            public Map<String, Float> getRendererParameters() {
+                return postRenderer.getRuntimeParameters();
+            }
         };
     }
 
@@ -212,6 +218,10 @@ public class ArtemisRenderingEngine extends RenderingEngine {
                 case DUMP_ALL_BUFFERS -> pendingCommand.complete(dumpAllDebugBuffers(stack));
                 case SET_TIME_OF_DAY -> {
                     entityRenderer.getRenderData().setTimeOfDay(pendingCommand.command().numericValue().orElseThrow());
+                    pendingCommand.complete(List.of());
+                }
+                case SET_RENDERER_PARAMETERS -> {
+                    postRenderer.setRuntimeParameters(pendingCommand.command().numericValues());
                     pendingCommand.complete(List.of());
                 }
             }

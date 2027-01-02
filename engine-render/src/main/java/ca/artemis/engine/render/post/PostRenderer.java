@@ -6,7 +6,10 @@ import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
@@ -81,6 +84,10 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private static final float EXPOSURE_BRIGHTEN_SECONDS = floatProperty("artemis.exposureBrightenSeconds", 1.5f);
     private static final float EXPOSURE_DARKEN_SECONDS = floatProperty("artemis.exposureDarkenSeconds", 0.6f);
     private static final boolean EXPOSURE_DEBUG = Boolean.getBoolean("artemis.exposureDebug");
+    public static final String PARAMETER_EXPOSURE_BRIGHTEN_STOPS = "artemis.exposureBrightenStops";
+    public static final String PARAMETER_EXPOSURE_DARKEN_STOPS = "artemis.exposureDarkenStops";
+    public static final String PARAMETER_EXPOSURE_BRIGHTEN_SECONDS = "artemis.exposureBrightenSeconds";
+    public static final String PARAMETER_EXPOSURE_DARKEN_SECONDS = "artemis.exposureDarkenSeconds";
 
     private final Renderer<? extends RenderData, ? extends FramebufferObject, ? extends ShaderProgram> renderSource;
     private final List<CommandPool> commandPools = new ArrayList<>();
@@ -668,6 +675,49 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         if(EXPOSURE_DEBUG && ++exposureMeterUpdates % 30 == 0) {
             System.out.printf("[exposure] meanLog %.3f exposure %.3f%n", lastMeasuredMeanLog, environment.exposure);
         }
+    }
+
+    /** Returns the currently active runtime renderer parameters in stable order. */
+    public Map<String, Float> getRuntimeParameters() {
+        if(exposureMeter == null) return Map.of();
+        ExposureMeter.Tuning tuning = exposureMeter.getTuning();
+        Map<String, Float> parameters = new LinkedHashMap<>();
+        parameters.put(PARAMETER_EXPOSURE_BRIGHTEN_STOPS, tuning.brightenStops());
+        parameters.put(PARAMETER_EXPOSURE_DARKEN_STOPS, tuning.darkenStops());
+        parameters.put(PARAMETER_EXPOSURE_BRIGHTEN_SECONDS, tuning.brightenSeconds());
+        parameters.put(PARAMETER_EXPOSURE_DARKEN_SECONDS, tuning.darkenSeconds());
+        return Collections.unmodifiableMap(parameters);
+    }
+
+    /** Applies validated exposure parameters atomically. Unknown keys reject the whole update. */
+    public void setRuntimeParameters(Map<String, Float> parameters) {
+        if(parameters == null || parameters.isEmpty()) {
+            throw new IllegalArgumentException("At least one renderer parameter is required");
+        }
+        if(exposureMeter == null) {
+            throw new IllegalArgumentException("Metered exposure is disabled; exposure parameters are not active");
+        }
+        ExposureMeter.Tuning current = exposureMeter.getTuning();
+        float brightenStops = current.brightenStops();
+        float darkenStops = current.darkenStops();
+        float brightenSeconds = current.brightenSeconds();
+        float darkenSeconds = current.darkenSeconds();
+        for(Map.Entry<String, Float> entry : parameters.entrySet()) {
+            Float boxedValue = entry.getValue();
+            if(boxedValue == null || !Float.isFinite(boxedValue)) {
+                throw new IllegalArgumentException(entry.getKey() + " must be a finite number");
+            }
+            float value = boxedValue;
+            switch(entry.getKey()) {
+                case PARAMETER_EXPOSURE_BRIGHTEN_STOPS -> brightenStops = value;
+                case PARAMETER_EXPOSURE_DARKEN_STOPS -> darkenStops = value;
+                case PARAMETER_EXPOSURE_BRIGHTEN_SECONDS -> brightenSeconds = value;
+                case PARAMETER_EXPOSURE_DARKEN_SECONDS -> darkenSeconds = value;
+                default -> throw new IllegalArgumentException("Unsupported renderer parameter: " + entry.getKey());
+            }
+        }
+        exposureMeter.setTuning(new ExposureMeter.Tuning(current.minExposure(), current.maxExposure(),
+            brightenStops, darkenStops, brightenSeconds, darkenSeconds));
     }
 
     public float getLastMeasuredMeanLog() {
