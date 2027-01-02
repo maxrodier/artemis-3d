@@ -157,12 +157,6 @@ const hourNumber = document.getElementById('hourNumber');
 
 document.getElementById('endpoint').textContent = location.origin + API_ROOT;
 
-const query = new URLSearchParams(location.search);
-if (query.has('token')) {
-  localStorage.setItem('artemis.debug.token', query.get('token'));
-  const clean = location.pathname;
-  history.replaceState(null, '', clean);
-}
 tokenInput.value = localStorage.getItem('artemis.debug.token') || '';
 
 function token() {
@@ -236,6 +230,15 @@ async function submitAndTrack(path, statusNode, busyText) {
   }
 }
 
+function formatStreamStats(stream) {
+  if (!stream || !stream.capacity) return '—';
+  const occupancy = ((100 * stream.used) / stream.capacity).toFixed(1);
+  let text = stream.used + '/' + stream.capacity + ' (' + occupancy + '%)';
+  if (stream.overflow) text += ', overflow ' + stream.overflow;
+  if (stream.saturated) text += ', saturated';
+  return text;
+}
+
 function renderStats(stats) {
   const entries = [
     ['Rendered frames', stats.renderedFrames],
@@ -243,8 +246,12 @@ function renderStats(stats) {
     ['Successful presents', stats.successfulPresents],
     ['Acquire timeouts', stats.acquireTimeouts],
     ['Swapchain recreations', stats.swapchainRecreations],
-    ['Suspended', stats.renderingSuspended ? 'yes' : 'no']
+    ['Suspended', stats.renderingSuspended ? 'yes' : 'no'],
+    ['Visible instance stream', formatStreamStats(stats.visibleInstanceStream)]
   ];
+  (stats.shadowInstanceStreams || []).forEach((stream, index) => {
+    entries.push(['Shadow stream C' + index, formatStreamStats(stream)]);
+  });
   statsNode.innerHTML = entries.map(([name, value]) =>
     '<div class="stat"><div class="name">' + escapeHtml(name) + '</div><div class="value">' + escapeHtml(value) + '</div></div>').join('');
 }

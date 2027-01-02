@@ -4,10 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -74,6 +76,34 @@ class HttpDebugServerTest {
 
         assertEquals(401, response.statusCode());
         assertTrue(response.body().contains("unauthorized"));
+    }
+
+    @Test
+    void rejectsNonLoopbackHostHeadersBeforeAuthentication() throws Exception {
+        String response = rawGet("/resources", "evil.example");
+
+        assertTrue(response.startsWith("HTTP/1.1 403"), response);
+        assertTrue(response.contains("invalid-host"), response);
+    }
+
+    @Test
+    void acceptsLoopbackHostHeaders() throws Exception {
+        String localhost = rawGet("/resources", "localhost:" + server.getPort());
+        String numeric = rawGet("/resources", "127.0.0.1:" + server.getPort());
+
+        assertTrue(localhost.startsWith("HTTP/1.1 401"), localhost);
+        assertTrue(numeric.startsWith("HTTP/1.1 401"), numeric);
+    }
+
+    @Test
+    void loopbackHostParserHandlesPortsDotsAndIpv6Loopback() {
+        assertTrue(HttpDebugServer.isLoopbackHostHeader("localhost."));
+        assertTrue(HttpDebugServer.isLoopbackHostHeader("127.0.0.1:43111"));
+        assertTrue(HttpDebugServer.isLoopbackHostHeader("[::1]"));
+        assertTrue(HttpDebugServer.isLoopbackHostHeader("[::1]:43111"));
+        assertTrue(!HttpDebugServer.isLoopbackHostHeader("[::1"));
+        assertTrue(!HttpDebugServer.isLoopbackHostHeader("[::1]extra"));
+        assertTrue(!HttpDebugServer.isLoopbackHostHeader("127.0.0.1:80:90"));
     }
 
     @Test
@@ -158,6 +188,8 @@ class HttpDebugServerTest {
         assertEquals(12, stats.get("renderedFrames").asLong());
         assertEquals(800, stats.get("width").asInt());
         assertEquals(false, stats.get("renderingSuspended").asBoolean());
+        assertEquals(0, stats.get("visibleInstanceStream").get("capacity").asInt());
+        assertEquals(0, stats.get("shadowInstanceStreams").size());
     }
 
 
@@ -202,6 +234,16 @@ class HttpDebugServerTest {
 
     private HttpResponse<String> send(HttpRequest request) throws Exception {
         return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String rawGet(String path, String hostHeader) throws IOException {
+        try(Socket socket = new Socket("127.0.0.1", server.getPort())) {
+            String request = "GET " + HttpDebugServer.API_ROOT + path + " HTTP/1.1\r\n"
+                + "Host: " + hostHeader + "\r\n"
+                + "Connection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8));
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     private static final class FakeDebugControlContext implements DebugControlContext {

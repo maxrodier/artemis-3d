@@ -89,6 +89,11 @@ final class HttpDebugServer implements AutoCloseable {
             String method = exchange.getRequestMethod();
             String path = exchange.getRequestURI().getPath();
 
+            if(!isLoopbackHostHeader(exchange.getRequestHeaders().getFirst("Host"))) {
+                sendError(exchange, 403, "invalid-host", "Debug endpoints accept only loopback Host headers");
+                return;
+            }
+
             if("GET".equals(method) && (path.equals(API_ROOT) || path.equals(API_ROOT + "/") || path.equals(API_ROOT + "/ui"))) {
                 sendHtml(exchange, 200, debugUiHtml);
                 return;
@@ -193,6 +198,20 @@ final class HttpDebugServer implements AutoCloseable {
         node.put("width", stats.width());
         node.put("height", stats.height());
         node.put("renderingSuspended", stats.renderingSuspended());
+        node.set("visibleInstanceStream", streamStatsNode(stats.visibleInstanceStream()));
+        ArrayNode shadowStreams = node.putArray("shadowInstanceStreams");
+        for(DebugRenderStats.InstanceStreamStats stream : stats.shadowInstanceStreams()) {
+            shadowStreams.add(streamStatsNode(stream));
+        }
+        return node;
+    }
+
+    private ObjectNode streamStatsNode(DebugRenderStats.InstanceStreamStats stats) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("used", stats.used());
+        node.put("capacity", stats.capacity());
+        node.put("overflow", stats.overflow());
+        node.put("saturated", stats.saturated());
         return node;
     }
 
@@ -230,6 +249,39 @@ final class HttpDebugServer implements AutoCloseable {
         } catch(NumberFormatException e) {
             throw new HttpStatusException(400, "bad-request", "hour must be a finite number in the range [0, 24)");
         }
+    }
+
+    static boolean isLoopbackHostHeader(String hostHeader) {
+        if(hostHeader == null) {
+            return false;
+        }
+        String host = hostHeader.trim().toLowerCase(java.util.Locale.ROOT);
+        if(host.isEmpty() || host.indexOf('/') >= 0 || host.indexOf('@') >= 0) {
+            return false;
+        }
+        if(host.startsWith("[")) {
+            int end = host.indexOf(']');
+            if(end < 0) {
+                return false;
+            }
+            String remainder = host.substring(end + 1);
+            if(!remainder.isEmpty() && (!remainder.startsWith(":") || remainder.indexOf(':', 1) >= 0)) {
+                return false;
+            }
+            host = host.substring(1, end);
+        } else {
+            int firstColon = host.indexOf(':');
+            if(firstColon >= 0) {
+                if(host.indexOf(':', firstColon + 1) >= 0) {
+                    return false;
+                }
+                host = host.substring(0, firstColon);
+            }
+        }
+        while(host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        return host.equals("127.0.0.1") || host.equals("localhost") || host.equals("::1");
     }
 
     private boolean isAuthorized(HttpExchange exchange) {
