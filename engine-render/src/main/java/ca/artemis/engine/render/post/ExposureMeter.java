@@ -17,21 +17,25 @@ public final class ExposureMeter {
     private final float maxExposure;
     private final float brightenStops;
     private final float darkenStops;
-    private final float brightenRetention;
-    private final float darkenRetention;
+    private final float brightenSeconds;
+    private final float darkenSeconds;
     private float currentLogExposure = Float.NaN;
 
     public ExposureMeter(float minExposure, float maxExposure, float brightenStops, float darkenStops,
-        float brightenRetention, float darkenRetention) {
+        float brightenSeconds, float darkenSeconds) {
         this.minExposure = minExposure;
         this.maxExposure = maxExposure;
         this.brightenStops = brightenStops;
         this.darkenStops = darkenStops;
-        this.brightenRetention = brightenRetention;
-        this.darkenRetention = darkenRetention;
+        this.brightenSeconds = brightenSeconds;
+        this.darkenSeconds = darkenSeconds;
     }
 
     public float update(float measuredMeanLog, float baselineExposure, float referenceMeanLog) {
+        return update(measuredMeanLog, baselineExposure, referenceMeanLog, 1f / 30f);
+    }
+
+    public float update(float measuredMeanLog, float baselineExposure, float referenceMeanLog, float deltaSeconds) {
         float correction = referenceMeanLog - measuredMeanLog;
         correction = Math.max(-darkenStops, Math.min(brightenStops, correction));
         float targetLog = log2(baselineExposure) + correction;
@@ -39,8 +43,10 @@ public final class ExposureMeter {
         if(!Float.isFinite(currentLogExposure)) {
             currentLogExposure = targetLog;
         } else {
-            float retention = targetLog > currentLogExposure ? brightenRetention : darkenRetention;
-            currentLogExposure = targetLog + (currentLogExposure - targetLog) * retention;
+            float timeConstant = Math.max(0.001f,
+                targetLog > currentLogExposure ? brightenSeconds : darkenSeconds);
+            float blend = 1f - (float)Math.exp(-Math.max(0f, deltaSeconds) / timeConstant);
+            currentLogExposure += (targetLog - currentLogExposure) * blend;
         }
         return (float) Math.pow(2.0, currentLogExposure);
     }

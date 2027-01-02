@@ -21,23 +21,35 @@ class ExposureMeterTest {
 
     @Test
     void exposureCorrectsAroundReferenceLightAndClamps() {
-        ExposureMeter meter = new ExposureMeter(1f, 64f, 4f, 4f, 0.9f, 0.75f);
+        ExposureMeter meter = new ExposureMeter(1f, 64f, 4f, 4f, 1.5f, 0.6f);
         assertEquals(16.8f, meter.update(-7.088f, 4.2f, -5.088f), 0.05f);
-        meter = new ExposureMeter(1f, 64f, 4f, 4f, 0.9f, 0.75f);
+        meter = new ExposureMeter(1f, 64f, 4f, 4f, 1.5f, 0.6f);
         assertEquals(4.2f, meter.update(-5.088f, 4.2f, -5.088f), 0.05f);
-        meter = new ExposureMeter(1f, 64f, 4f, 4f, 0.9f, 0.75f);
+        meter = new ExposureMeter(1f, 64f, 4f, 4f, 1.5f, 0.6f);
         assertEquals(64.0f, meter.update(-12.0f, 4.2f, -5.088f), 0.05f);
-        meter = new ExposureMeter(1f, 64f, 4f, 4f, 0.9f, 0.75f);
+        meter = new ExposureMeter(1f, 64f, 4f, 4f, 1.5f, 0.6f);
         assertEquals(1.0f, meter.update(2.0f, 4.2f, -5.088f), 0.05f);
     }
 
     @Test
     void adaptationIsTemporalAfterInitialization() {
-        ExposureMeter meter = new ExposureMeter(1f, 64f, 4f, 4f, 0.9f, 0.75f);
+        ExposureMeter meter = new ExposureMeter(1f, 64f, 4f, 4f, 1.5f, 0.6f);
         meter.reset(4.2f);
-        float exposure = meter.update(-7.088f, 4.2f, -5.088f);
+        float exposure = meter.update(-7.088f, 4.2f, -5.088f, 1f / 30f);
         assertTrue(exposure > 4.2f);
         assertTrue(exposure < 16.8f);
+    }
+
+    @Test
+    void adaptationDependsOnElapsedTimeNotUpdateCount() {
+        ExposureMeter oneStep = new ExposureMeter(1f, 64f, 4f, 4f, 1.5f, 0.6f);
+        ExposureMeter twoSteps = new ExposureMeter(1f, 64f, 4f, 4f, 1.5f, 0.6f);
+        oneStep.reset(4.2f);
+        twoSteps.reset(4.2f);
+        float single = oneStep.update(-7.088f, 4.2f, -5.088f, 0.5f);
+        float repeated = twoSteps.update(-7.088f, 4.2f, -5.088f, 0.25f);
+        repeated = twoSteps.update(-7.088f, 4.2f, -5.088f, 0.25f);
+        assertEquals(single, repeated, 0.01f);
     }
 
     private static void writeHalfPixel(ByteBuffer out, float value) {

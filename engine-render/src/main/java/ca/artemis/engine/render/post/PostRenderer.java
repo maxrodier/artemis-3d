@@ -74,12 +74,12 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private static final int EXPOSURE_METER_INTERVAL = 2;
     private static final float EXPOSURE_REFERENCE_DAY_LOG = floatProperty("artemis.exposureReferenceDayLog", -5.088f);
     private static final float EXPOSURE_REFERENCE_NIGHT_LOG = floatProperty("artemis.exposureReferenceNightLog", -10.130f);
-    private static final float EXPOSURE_BRIGHTEN_STOPS = floatProperty("artemis.exposureBrightenStops", 4.0f);
-    private static final float EXPOSURE_DARKEN_STOPS = floatProperty("artemis.exposureDarkenStops", 4.0f);
+    private static final float EXPOSURE_BRIGHTEN_STOPS = floatProperty("artemis.exposureBrightenStops", 1.5f);
+    private static final float EXPOSURE_DARKEN_STOPS = floatProperty("artemis.exposureDarkenStops", 1.5f);
     private static final float EXPOSURE_MIN = floatProperty("artemis.minExposure", 1.0f);
     private static final float EXPOSURE_MAX = floatProperty("artemis.maxExposure", 64.0f);
-    private static final float EXPOSURE_BRIGHTEN_RETENTION = floatProperty("artemis.exposureBrightenRetention", 0.90f);
-    private static final float EXPOSURE_DARKEN_RETENTION = floatProperty("artemis.exposureDarkenRetention", 0.75f);
+    private static final float EXPOSURE_BRIGHTEN_SECONDS = floatProperty("artemis.exposureBrightenSeconds", 1.5f);
+    private static final float EXPOSURE_DARKEN_SECONDS = floatProperty("artemis.exposureDarkenSeconds", 0.6f);
     private static final boolean EXPOSURE_DEBUG = Boolean.getBoolean("artemis.exposureDebug");
 
     private final Renderer<? extends RenderData, ? extends FramebufferObject, ? extends ShaderProgram> renderSource;
@@ -100,10 +100,11 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
     private final int[] exposureMeterHeights = new int[RenderingEngine.MAX_FRAMES_IN_FLIGHT];
     private final ExposureMeter exposureMeter = METERED_EXPOSURE
         ? new ExposureMeter(EXPOSURE_MIN, EXPOSURE_MAX, EXPOSURE_BRIGHTEN_STOPS, EXPOSURE_DARKEN_STOPS,
-            EXPOSURE_BRIGHTEN_RETENTION, EXPOSURE_DARKEN_RETENTION)
+            EXPOSURE_BRIGHTEN_SECONDS, EXPOSURE_DARKEN_SECONDS)
         : null;
     private long exposureRecordSequence;
     private long exposureMeterUpdates;
+    private long exposureLastUpdateNanos;
     private float lastMeasuredMeanLog = Float.NaN;
 
     public PostRenderer(VulkanContext context,
@@ -658,7 +659,12 @@ public class PostRenderer extends Renderer<PostRenderData, FramebufferObject, Po
         if(!Float.isFinite(exposureMeter.getCurrentExposure())) exposureMeter.reset(environment.exposureBaseline);
         float referenceMeanLog = EXPOSURE_REFERENCE_DAY_LOG
             + (EXPOSURE_REFERENCE_NIGHT_LOG - EXPOSURE_REFERENCE_DAY_LOG) * environment.exposureNightWeight;
-        environment.exposure = exposureMeter.update(lastMeasuredMeanLog, environment.exposureBaseline, referenceMeanLog);
+        long now = System.nanoTime();
+        float deltaSeconds = exposureLastUpdateNanos == 0
+            ? 1f / 30f
+            : Math.min(0.5f, (now - exposureLastUpdateNanos) / 1_000_000_000f);
+        exposureLastUpdateNanos = now;
+        environment.exposure = exposureMeter.update(lastMeasuredMeanLog, environment.exposureBaseline, referenceMeanLog, deltaSeconds);
         if(EXPOSURE_DEBUG && ++exposureMeterUpdates % 30 == 0) {
             System.out.printf("[exposure] meanLog %.3f exposure %.3f%n", lastMeasuredMeanLog, environment.exposure);
         }
