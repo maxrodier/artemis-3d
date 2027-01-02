@@ -3,6 +3,7 @@ package ca.artemis.game.world;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -198,7 +199,7 @@ final class WorldIndex {
 
     static WorldIndex openOrBuild(G3Vfs vfs, Path dataDirectory, boolean forceRebuild) throws IOException {
         Path file = cacheFilePath();
-        String fingerprint = archiveFingerprint(dataDirectory);
+        String fingerprint = cacheFingerprint(dataDirectory);
         if (!forceRebuild && Files.isRegularFile(file)) {
             try {
                 WorldIndex index = read(file, fingerprint, true);
@@ -265,12 +266,18 @@ final class WorldIndex {
         Builder builder = new Builder(vfs, fingerprint);
         builder.scanNodes();
         Files.createDirectories(file.getParent());
-        Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
-        builder.write(temporary);
+        Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
+        boolean moved = false;
         try {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (Exception atomicMoveFailure) {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            builder.write(temporary);
+            try {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (Exception atomicMoveFailure) {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+            moved = true;
+        } finally {
+            if (!moved) Files.deleteIfExists(temporary);
         }
         System.out.printf(Locale.ROOT,
             "[original] world index built in %.2fs: nodes=%d entities=%d render=%d vegetation=%d lights=%d size=%.1fMiB%n",
@@ -279,7 +286,7 @@ final class WorldIndex {
             Files.size(file) / 1048576.0);
     }
 
-    private static String archiveFingerprint(Path dataDirectory) throws IOException {
+    private static String cacheFingerprint(Path dataDirectory) throws IOException {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             List<Path> archives = new ArrayList<>();
@@ -294,12 +301,48 @@ final class WorldIndex {
                 String row = archive.getFileName() + ":" + Files.size(archive) + ":" + Files.getLastModifiedTime(archive).toMillis() + "\n";
                 digest.update(row.getBytes(StandardCharsets.UTF_8));
             }
+            for (String parserClass : PARSER_FINGERPRINT_CLASSES) updateClassFingerprint(digest, parserClass);
             byte[] hash = digest.digest();
             StringBuilder out = new StringBuilder(hash.length * 2);
             for (byte b : hash) out.append(String.format("%02x", b & 0xff));
             return out.toString();
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IOException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static final String[] PARSER_FINGERPRINT_CLASSES = {
+        WorldIndex.class.getName(),
+        Builder.class.getName(),
+        SectorLookup.class.getName(),
+        IntRows.class.getName(),
+        RenderCursor.class.getName(),
+        VegetationCursor.class.getName(),
+        LightCursor.class.getName(),
+        G3Node.class.getName(),
+        G3Node.Entity.class.getName(),
+        G3Node.Property.class.getName(),
+        G3Node.PropertySet.class.getName(),
+        "ca.artemis.game.assets.G3Node$Reader",
+        G3Transforms.class.getName(),
+        G3Vegetation.class.getName(),
+        "ca.artemis.game.assets.G3Vegetation$Mesh",
+        "ca.artemis.game.assets.G3Vegetation$Placement",
+        "ca.artemis.game.assets.G3Vegetation$Reader",
+        G3Vfs.class.getName(),
+        "ca.artemis.game.assets.G3Vfs$ArchiveLayer",
+        "ca.artemis.game.assets.G3Vfs$Asset"
+    };
+
+    private static void updateClassFingerprint(MessageDigest digest, String className) throws IOException {
+        String resource = className.replace('.', '/') + ".class";
+        ClassLoader loader = WorldIndex.class.getClassLoader();
+        try (InputStream input = loader == null
+                ? ClassLoader.getSystemResourceAsStream(resource)
+                : loader.getResourceAsStream(resource)) {
+            if (input == null) throw new IOException("class resource unavailable: " + resource);
+            digest.update(resource.getBytes(StandardCharsets.UTF_8));
+            digest.update(input.readAllBytes());
         }
     }
 
